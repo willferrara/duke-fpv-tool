@@ -74,6 +74,10 @@ uint32_t hal_millis(void);
 /* 128x64 1-bit page-major framebuffer flush (SSD1306 layout) */
 void hal_display_flush(const uint8_t *fb);
 
+/* Display hardware controls (SSD1306 0x81 contrast & 180-deg flip) */
+void hal_display_set_contrast(uint8_t contrast);
+void hal_display_set_flip(bool flipped);
+
 /* 4-button debounced input */
 hal_btn_event_t hal_btn_poll(hal_btn_id_t btn);
 bool hal_btn_is_down(hal_btn_id_t btn);
@@ -82,6 +86,8 @@ uint32_t hal_btn_held_ms(hal_btn_id_t btn);
 /* Piezo buzzer */
 void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms);
 void hal_buzzer_stop(void);
+void hal_buzzer_set_muted(bool muted);
+bool hal_buzzer_is_muted(void);
 
 /* MSP UART TX/RX */
 size_t hal_msp_write(const uint8_t *buf, size_t len);
@@ -107,6 +113,24 @@ void hal_uart_sniff_poll(hal_uart_sniff_t *out);
 uint32_t hal_nv_get_cycles(void);
 void hal_nv_set_cycles(uint32_t cycles);
 
+/* Hardware self-test bitmask */
+#define HAL_SELFTEST_OLED   (1U << 0)
+#define HAL_SELFTEST_ADC    (1U << 1)
+#define HAL_SELFTEST_UART   (1U << 2)
+#define HAL_SELFTEST_PWM    (1U << 3)
+uint8_t hal_self_test(void);
+
+/* Persistent OS settings */
+typedef struct {
+    uint8_t contrast;     /* 0..255 */
+    uint8_t flip_180;     /* 0=OFF, 1=ON */
+    uint8_t buzzer_mute;  /* 0=OFF, 1=ON */
+    uint8_t auto_dim_idx; /* 0=OFF, 1=30s, 2=60s, 3=120s */
+} hal_settings_t;
+
+bool hal_nv_load_settings(hal_settings_t *out);
+void hal_nv_save_settings(const hal_settings_t *in);
+
 #ifdef __cplusplus
 }
 #endif
@@ -129,6 +153,14 @@ typedef struct {
     uint8_t fb[HAL_FB_SIZE];
 } gfx_t;
 
+#define GFX_WAVE_CAP 96
+
+typedef struct {
+    int32_t samples[GFX_WAVE_CAP];
+    uint16_t head;
+    uint16_t count;
+} gfx_wave_t;
+
 void gfx_clear(gfx_t *g);
 void gfx_set_pixel(gfx_t *g, int x, int y, bool on);
 bool gfx_get_pixel(const gfx_t *g, int x, int y);
@@ -137,8 +169,22 @@ void gfx_vline(gfx_t *g, int x, int y, int h, bool on);
 void gfx_line(gfx_t *g, int x0, int y0, int x1, int y1, bool on);
 void gfx_rect(gfx_t *g, int x, int y, int w, int h, bool on);
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on);
+void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on);
+void gfx_fill_circle(gfx_t *g, int cx, int cy, int r, bool on);
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct);
 void gfx_bar_graph(gfx_t *g, int x, int y, int w, int h, int val, int min_v, int max_v);
+
+/* Commercial FPV UI primitives */
+void gfx_stick_box(gfx_t *g, int x, int y, int size, int ch_x_us, int ch_y_us, const char *label);
+void gfx_horizon(gfx_t *g, int x, int y, int w, int h, int16_t roll_ddeg, int16_t pitch_ddeg);
+
+void gfx_wave_init(gfx_wave_t *w);
+void gfx_wave_push(gfx_wave_t *w, int32_t val);
+void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
+                   int32_t min_v, int32_t max_v, bool auto_scale, const char *unit);
+
+void gfx_draw_modal(gfx_t *g, const char *title, const char *msg, bool yes_selected);
+void gfx_draw_toast(gfx_t *g, const char *msg);
 
 void gfx_draw_char(gfx_t *g, int x, int y, char c, bool fg, bool bg_fill);
 void gfx_draw_str(gfx_t *g, int x, int y, const char *s);
@@ -361,6 +407,43 @@ void app_sniffer_render(gfx_t *g, uint32_t now_ms);
 #endif /* DUKE_FPV_APP_SNIFFER_H */
 
 
+/* ==================== firmware/src/apps/app_settings.h ==================== */
+#ifndef DUKE_FPV_APP_SETTINGS_H
+#define DUKE_FPV_APP_SETTINGS_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define SETTINGS_DEFAULT_CONTRAST   200U
+#define SETTINGS_DEFAULT_FLIP       0U
+#define SETTINGS_DEFAULT_MUTE       0U
+#define SETTINGS_DEFAULT_DIM_IDX    2U /* 60s */
+
+void app_settings_init(void);
+void app_settings_enter(void);
+void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
+                       hal_btn_event_t enter, hal_btn_event_t back);
+void app_settings_render(gfx_t *g, uint32_t now_ms);
+
+/* Getters & helpers for OS and tests */
+uint8_t app_settings_get_contrast(void);
+bool app_settings_is_flipped(void);
+bool app_settings_is_muted(void);
+uint8_t app_settings_get_dim_idx(void);
+uint32_t app_settings_get_dim_ms(void);
+void app_settings_reset_defaults(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DUKE_FPV_APP_SETTINGS_H */
+
+
 /* ==================== firmware/src/ui/menu.h ==================== */
 #ifndef DUKE_FPV_MENU_H
 #define DUKE_FPV_MENU_H
@@ -378,14 +461,21 @@ typedef enum {
     APP_ID_PWM = 2,
     APP_ID_LIPO = 3,
     APP_ID_SNIFFER = 4,
-    APP_ID_COUNT = 5
+    APP_ID_SETTINGS = 5,
+    APP_ID_COUNT = 6
 } app_id_t;
+
+typedef void (*ui_modal_cb_t)(bool confirmed);
 
 void os_init(void);
 void os_tick(uint32_t now_ms);
 const gfx_t *os_get_gfx(void);
 app_id_t os_get_active_app(void);
+bool os_is_booting(void);
+bool os_is_dimmed(void);
 void ui_toast_show(const char *msg, uint32_t duration_ms);
+void ui_modal_open(const char *title, const char *msg, ui_modal_cb_t cb);
+bool ui_modal_is_open(void);
 
 #ifdef __cplusplus
 }
@@ -421,6 +511,8 @@ bool mock_drone_i2c_probe(uint8_t addr);
 void mock_drone_uart_sniff(hal_uart_sniff_t *out);
 uint32_t mock_drone_get_cycles(void);
 void mock_drone_set_cycles(uint32_t cycles);
+bool mock_drone_load_settings(hal_settings_t *out);
+void mock_drone_save_settings(const hal_settings_t *in);
 
 /* Live event injectors (for Win32 simulator hotkeys & tests) */
 void mock_drone_set_cells(uint8_t cells);
@@ -430,6 +522,7 @@ void mock_drone_set_short(bool shorted);
 void mock_drone_toggle_rssi_fade(void);
 uint16_t mock_drone_get_pwm_us(void);
 bool mock_drone_get_pwm_enabled(void);
+uint32_t mock_drone_get_eeprom_writes(void);
 
 #ifdef __cplusplus
 }
@@ -442,6 +535,9 @@ bool mock_drone_get_pwm_enabled(void);
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <math.h>
+
+#define GFX_PI 3.14159265358979323846
 
 /* Classic 5x7 ASCII bitmap font (0x20..0x7E), column-major, LSB = top row */
 static const uint8_t s_font5x7[95][5] = {
@@ -619,6 +715,313 @@ void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
     for (r = 0; r < h; r++) {
         gfx_hline(g, x, y + r, w, on);
     }
+}
+
+void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on) {
+    int x = r;
+    int y = 0;
+    int err = 1 - r;
+    if (r < 0) return;
+    if (r == 0) {
+        gfx_set_pixel(g, cx, cy, on);
+        return;
+    }
+    while (x >= y) {
+        gfx_set_pixel(g, cx + x, cy + y, on);
+        gfx_set_pixel(g, cx + y, cy + x, on);
+        gfx_set_pixel(g, cx - y, cy + x, on);
+        gfx_set_pixel(g, cx - x, cy + y, on);
+        gfx_set_pixel(g, cx - x, cy - y, on);
+        gfx_set_pixel(g, cx - y, cy - x, on);
+        gfx_set_pixel(g, cx + y, cy - x, on);
+        gfx_set_pixel(g, cx + x, cy - y, on);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+void gfx_fill_circle(gfx_t *g, int cx, int cy, int r, bool on) {
+    int x = r;
+    int y = 0;
+    int err = 1 - r;
+    if (r < 0) return;
+    if (r == 0) {
+        gfx_set_pixel(g, cx, cy, on);
+        return;
+    }
+    while (x >= y) {
+        gfx_hline(g, cx - x, cy + y, 2 * x + 1, on);
+        gfx_hline(g, cx - x, cy - y, 2 * x + 1, on);
+        gfx_hline(g, cx - y, cy + x, 2 * y + 1, on);
+        gfx_hline(g, cx - y, cy - x, 2 * y + 1, on);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+static void gfx_line_clipped(gfx_t *g, int x0, int y0, int x1, int y1,
+                             int clip_x, int clip_y, int clip_w, int clip_h, bool on) {
+    int dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int sx = (x0 < x1) ? 1 : -1;
+    int dy = -((y1 > y0) ? (y1 - y0) : (y0 - y1));
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    int x_max = clip_x + clip_w - 1;
+    int y_max = clip_y + clip_h - 1;
+    for (;;) {
+        if (x0 >= clip_x && x0 <= x_max && y0 >= clip_y && y0 <= y_max) {
+            gfx_set_pixel(g, x0, y0, on);
+        }
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        {
+            int e2 = 2 * err;
+            if (e2 >= dy) {
+                err += dy;
+                x0 += sx;
+            }
+            if (e2 <= dx) {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+}
+
+void gfx_stick_box(gfx_t *g, int x, int y, int size, int ch_x_us, int ch_y_us, const char *label) {
+    int inner = size - 6;
+    int cx = x + size / 2;
+    int cy = y + size / 2;
+    int dx, dy, px, py;
+
+    if (size < 12) return;
+    if (ch_x_us < 1000) ch_x_us = 1000;
+    if (ch_x_us > 2000) ch_x_us = 2000;
+    if (ch_y_us < 1000) ch_y_us = 1000;
+    if (ch_y_us > 2000) ch_y_us = 2000;
+
+    gfx_rect(g, x, y, size, size, true);
+    /* Dotted center crosshairs */
+    for (dx = x + 2; dx < x + size - 2; dx += 3) {
+        gfx_set_pixel(g, dx, cy, true);
+    }
+    for (dy = y + 2; dy < y + size - 2; dy += 3) {
+        gfx_set_pixel(g, cx, dy, true);
+    }
+
+    /* Map 1000..2000us to inner box; Y is inverted (2000us = top) */
+    px = x + 3 + ((ch_x_us - 1000) * inner) / 1000;
+    py = y + 3 + ((2000 - ch_y_us) * inner) / 1000;
+    gfx_fill_circle(g, px, py, 2, true);
+
+    if (label && label[0] != '\0') {
+        int lw = (int)strlen(label) * 6;
+        int lx = x + (size - lw) / 2;
+        gfx_draw_str(g, lx, y + size + 2, label);
+    }
+}
+
+void gfx_horizon(gfx_t *g, int x, int y, int w, int h, int16_t roll_ddeg, int16_t pitch_ddeg) {
+    int cx = x + w / 2;
+    int cy = y + h / 2;
+    double roll_rad = ((double)roll_ddeg / 10.0) * (GFX_PI / 180.0);
+    double cos_r = cos(roll_rad);
+    double sin_r = sin(roll_rad);
+    double pitch_px = ((double)pitch_ddeg / 10.0) * ((double)h / 70.0);
+    int half_len = (w > h ? w : h) / 2 + 4;
+    int ix0, iy0, ix1, iy1;
+    int ladder;
+
+    if (w < 16 || h < 16) return;
+
+    /* Frame */
+    gfx_fill_rect(g, x, y, w, h, false);
+    gfx_rect(g, x, y, w, h, true);
+
+    /* Main artificial horizon line */
+    {
+        double ox = (double)cx + sin_r * pitch_px;
+        double oy = (double)cy + cos_r * pitch_px;
+        ix0 = (int)(ox - cos_r * (double)half_len);
+        iy0 = (int)(oy + sin_r * (double)half_len);
+        ix1 = (int)(ox + cos_r * (double)half_len);
+        iy1 = (int)(oy - sin_r * (double)half_len);
+        gfx_line_clipped(g, ix0, iy0, ix1, iy1, x + 1, y + 1, w - 2, h - 2, true);
+    }
+
+    /* Pitch ladder rungs at +/- 15 deg */
+    for (ladder = -1; ladder <= 1; ladder += 2) {
+        double p_off = pitch_px + (double)ladder * 15.0 * ((double)h / 70.0);
+        double ox = (double)cx + sin_r * p_off;
+        double oy = (double)cy + cos_r * p_off;
+        int rlen = 7;
+        ix0 = (int)(ox - cos_r * (double)rlen);
+        iy0 = (int)(oy + sin_r * (double)rlen);
+        ix1 = (int)(ox + cos_r * (double)rlen);
+        iy1 = (int)(oy - sin_r * (double)rlen);
+        gfx_line_clipped(g, ix0, iy0, ix1, iy1, x + 1, y + 1, w - 2, h - 2, true);
+    }
+
+    /* Fixed center aircraft reticle (- v -) */
+    gfx_hline(g, cx - 8, cy, 5, true);
+    gfx_hline(g, cx + 4, cy, 5, true);
+    gfx_line(g, cx - 2, cy, cx, cy + 2, true);
+    gfx_line(g, cx, cy + 2, cx + 2, cy, true);
+
+    /* Side bank reference ticks */
+    gfx_hline(g, x + 1, cy, 3, true);
+    gfx_hline(g, x + w - 4, cy, 3, true);
+    gfx_vline(g, cx, y + 1, 3, true);
+}
+
+void gfx_wave_init(gfx_wave_t *w) {
+    if (!w) return;
+    memset(w, 0, sizeof(*w));
+}
+
+void gfx_wave_push(gfx_wave_t *w, int32_t val) {
+    if (!w) return;
+    w->samples[w->head] = val;
+    w->head = (uint16_t)((w->head + 1U) % GFX_WAVE_CAP);
+    if (w->count < GFX_WAVE_CAP) {
+        w->count++;
+    }
+}
+
+void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
+                   int32_t min_v, int32_t max_v, bool auto_scale, const char *unit) {
+    int plot_x = x;
+    int plot_y = y;
+    int plot_w = width;
+    int plot_h = height;
+    int32_t lo = min_v;
+    int32_t hi = max_v;
+    int i, n, start_idx;
+    int prev_px = 0, prev_py = 0;
+
+    if (!w || plot_w < 16 || plot_h < 12) return;
+
+    gfx_rect(g, plot_x, plot_y, plot_w, plot_h, true);
+
+    /* Horizontal dotted midline */
+    for (i = plot_x + 2; i < plot_x + plot_w - 2; i += 4) {
+        gfx_set_pixel(g, i, plot_y + plot_h / 2, true);
+    }
+
+    n = (int)w->count;
+    if (n > plot_w - 4) {
+        n = plot_w - 4;
+    }
+    if (n <= 0) {
+        return;
+    }
+
+    start_idx = ((int)w->head - n + GFX_WAVE_CAP) % GFX_WAVE_CAP;
+
+    if (auto_scale) {
+        lo = w->samples[start_idx];
+        hi = lo;
+        for (i = 1; i < n; i++) {
+            int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+        if (hi - lo < 10) {
+            lo -= 5;
+            hi += 5;
+        }
+    }
+    if (hi <= lo) {
+        hi = lo + 1;
+    }
+
+    for (i = 0; i < n; i++) {
+        int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+        int32_t clamped = v;
+        int px, py;
+        if (clamped < lo) clamped = lo;
+        if (clamped > hi) clamped = hi;
+        px = plot_x + 2 + ((n > 1) ? (i * (plot_w - 5)) / (n - 1) : 0);
+        py = plot_y + plot_h - 2 - (int)(((int64_t)(clamped - lo) * (int64_t)(plot_h - 4)) / (int64_t)(hi - lo));
+        if (i == 0) {
+            gfx_set_pixel(g, px, py, true);
+        } else {
+            gfx_line_clipped(g, prev_px, prev_py, px, py,
+                             plot_x + 1, plot_y + 1, plot_w - 2, plot_h - 2, true);
+        }
+        prev_px = px;
+        prev_py = py;
+    }
+
+    /* Compact min/max labels inside top-right / bottom-right corner */
+    {
+        char hi_buf[16];
+        char lo_buf[16];
+        const char *u = unit ? unit : "";
+        int hi_w, lo_w;
+        snprintf(hi_buf, sizeof(hi_buf), "%ld%s", (long)hi, u);
+        snprintf(lo_buf, sizeof(lo_buf), "%ld%s", (long)lo, u);
+        hi_w = (int)strlen(hi_buf) * 6;
+        lo_w = (int)strlen(lo_buf) * 6;
+        gfx_fill_rect(g, plot_x + plot_w - hi_w - 2, plot_y + 1, hi_w + 1, 8, false);
+        gfx_draw_str(g, plot_x + plot_w - hi_w - 1, plot_y + 2, hi_buf);
+        gfx_fill_rect(g, plot_x + plot_w - lo_w - 2, plot_y + plot_h - 9, lo_w + 1, 8, false);
+        gfx_draw_str(g, plot_x + plot_w - lo_w - 1, plot_y + plot_h - 8, lo_buf);
+    }
+}
+
+void gfx_draw_modal(gfx_t *g, const char *title, const char *msg, bool yes_selected) {
+    int bx = 10, by = 14, bw = 108, bh = 40;
+    gfx_fill_rect(g, bx, by, bw, bh, false);
+    gfx_rect(g, bx, by, bw, bh, true);
+    gfx_fill_rect(g, bx + 1, by + 1, bw - 2, 9, true);
+    if (title) {
+        int tw = (int)strlen(title) * 6;
+        int tx = bx + (bw - tw) / 2;
+        if (tx < bx + 3) tx = bx + 3;
+        gfx_draw_str_inv(g, tx, by + 2, title);
+    }
+    if (msg) {
+        int mw = (int)strlen(msg) * 6;
+        int mx = bx + (bw - mw) / 2;
+        if (mx < bx + 3) mx = bx + 3;
+        gfx_draw_str(g, mx, by + 14, msg);
+    }
+    if (!yes_selected) {
+        gfx_fill_rect(g, bx + 12, by + 26, 36, 10, true);
+        gfx_draw_str_inv(g, bx + 18, by + 28, "[NO]");
+        gfx_rect(g, bx + 60, by + 26, 36, 10, true);
+        gfx_draw_str(g, bx + 63, by + 28, "[YES]");
+    } else {
+        gfx_rect(g, bx + 12, by + 26, 36, 10, true);
+        gfx_draw_str(g, bx + 18, by + 28, "[NO]");
+        gfx_fill_rect(g, bx + 60, by + 26, 36, 10, true);
+        gfx_draw_str_inv(g, bx + 63, by + 28, "[YES]");
+    }
+}
+
+void gfx_draw_toast(gfx_t *g, const char *msg) {
+    int len, w, x;
+    if (!msg || msg[0] == '\0') return;
+    len = (int)strlen(msg);
+    w = len * 6 + 12;
+    if (w > 124) w = 124;
+    x = (HAL_DISPLAY_W - w) / 2;
+    gfx_fill_rect(g, x - 1, 22, w + 2, 17, false);
+    gfx_rect(g, x, 23, w, 15, true);
+    gfx_fill_rect(g, x + 2, 25, w - 4, 11, true);
+    gfx_draw_str_inv(g, x + 6, 27, msg);
 }
 
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {
@@ -832,6 +1235,22 @@ static void msp_send_req(uint8_t cmd, const uint8_t *payload, uint8_t size) {
     }
 }
 
+static void on_msp_save_confirm(bool confirmed) {
+    if (confirmed) {
+        msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
+        hal_buzzer_tone(2000, 80);
+        ui_toast_show("SAVED", 1200);
+    }
+}
+
+static void on_msp_reboot_confirm(bool confirmed) {
+    if (confirmed) {
+        msp_send_req(MSP_CMD_REBOOT, NULL, 0);
+        hal_buzzer_tone(1200, 120);
+        ui_toast_show("FC REBOOTING", 1200);
+    }
+}
+
 void app_msp_init(void) {
     msp_parser_init(&s_parser);
     s_view = MSP_VIEW_ATTITUDE;
@@ -960,15 +1379,11 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         } else if (up == HAL_EVT_PRESS) {
             if (s_cursor > 0) s_cursor--;
             else { s_view = MSP_VIEW_VTX; s_cursor = 2; }
-        } else if (enter == HAL_EVT_HOLD || enter == HAL_EVT_PRESS) {
+        } else if (enter == HAL_EVT_PRESS) {
             if (s_cursor == 0) {
-                msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
-                hal_buzzer_tone(2000, 80);
-                ui_toast_show("EEPROM SAVED", 1200);
+                ui_modal_open("EEPROM SAVE", "Write FC config?", on_msp_save_confirm);
             } else {
-                msp_send_req(MSP_CMD_REBOOT, NULL, 0);
-                hal_buzzer_tone(1200, 120);
-                ui_toast_show("FC REBOOTING", 1200);
+                ui_modal_open("FC REBOOT", "Reboot flightctl?", on_msp_reboot_confirm);
             }
         }
     }
@@ -980,25 +1395,15 @@ void app_msp_render(gfx_t *g, uint32_t now_ms) {
     (void)now_ms;
 
     if (s_view == MSP_VIEW_ATTITUDE) {
-        int cx = 96, cy = 35;
-        int dy = (int)(s_pitch_ddeg / 25);
-        int tilt = (int)(s_roll_ddeg / 30);
-        if (dy > 14) dy = 14;
-        if (dy < -14) dy = -14;
-        if (tilt > 14) tilt = 14;
-        if (tilt < -14) tilt = -14;
+        gfx_draw_str(g, 2, 12, "MSP ATT");
+        gfx_printf(g, 2, 22, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
+        gfx_printf(g, 2, 32, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
+        gfx_printf(g, 2, 42, "Y:%4d", s_yaw_deg);
+        gfx_printf(g, 2, 54, "RX:%lu", (unsigned long)s_rx_frames);
 
-        gfx_draw_str(g, 2, 12, "MSP GYRO / ATT");
-        gfx_printf(g, 2, 23, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
-        gfx_printf(g, 2, 33, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
-        gfx_printf(g, 2, 43, "Y:%4d deg", s_yaw_deg);
-        gfx_printf(g, 2, 54, "RX:%lu  DN>PID", (unsigned long)s_rx_frames);
-
-        /* Mini artificial horizon box */
-        gfx_rect(g, 74, 15, 48, 40, true);
-        gfx_line(g, cx - 18, cy + dy - tilt, cx + 18, cy + dy + tilt, true);
-        gfx_hline(g, cx - 4, cy, 9, true);
-        gfx_vline(g, cx, cy - 2, 5, true);
+        /* Commercial 2D Artificial Horizon with pitch ladder & roll bank */
+        gfx_horizon(g, 66, 12, 60, 42, s_roll_ddeg, s_pitch_ddeg);
+        gfx_draw_str(g, 68, 56, "DN:PID E:S");
     } else if (s_view == MSP_VIEW_PID) {
         static const char *kAxis[3] = {"ROL", "PIT", "YAW"};
         int r;
@@ -1154,7 +1559,7 @@ void crsf_pack_channels(const uint16_t ch_us[16], uint8_t payload[22]) {
 static crsf_parser_t s_crsf;
 static uint16_t s_ch[16];
 static crsf_link_stats_t s_link;
-static int s_page; /* 0: CH1-8, 1: CH9-16, 2: LINK STATS */
+static int s_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
 static uint32_t s_pkts;
 
 static uint16_t rf_mode_to_hz(uint8_t mode) {
@@ -1209,9 +1614,9 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     }
 
     if (down == HAL_EVT_PRESS) {
-        s_page = (s_page + 1) % 3;
+        s_page = (s_page + 1) % 4;
     } else if (up == HAL_EVT_PRESS) {
-        s_page = (s_page + 2) % 3;
+        s_page = (s_page + 3) % 4;
     }
 }
 
@@ -1219,8 +1624,23 @@ void app_crsf_render(gfx_t *g, uint32_t now_ms) {
     int i;
     (void)now_ms;
 
-    if (s_page == 0 || s_page == 1) {
-        int base = s_page * 8;
+    if (s_page == 0) {
+        /* Dual-stick Mode 2 visualization + live RF telemetry */
+        gfx_stick_box(g, 2, 12, 36, (int)s_ch[3], (int)s_ch[2], "T/Y");
+        gfx_stick_box(g, 42, 12, 36, (int)s_ch[0], (int)s_ch[1], "R/P");
+
+        gfx_printf(g, 82, 12, "LQ:%3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar(g, 82, 21, 44, 6, (int)s_link.lq_pct);
+        gfx_printf(g, 82, 30, "%4ddB", (int)s_link.rssi_dbm);
+        gfx_printf(g, 82, 39, "SN:%+3d", (int)s_link.snr_db);
+        gfx_printf(g, 82, 48, "%3u Hz", (unsigned)s_link.pkt_rate_hz);
+        if (s_link.lq_pct < 70U) {
+            gfx_draw_str_inv(g, 82, 56, " LOW LQ");
+        } else {
+            gfx_draw_str(g, 84, 56, "DN:CH1");
+        }
+    } else if (s_page == 1 || s_page == 2) {
+        int base = (s_page - 1) * 8;
         gfx_printf(g, 2, 12, "ELRS CH%d-%d LQ:%u%%", base + 1, base + 8, (unsigned)s_link.lq_pct);
         for (i = 0; i < 8; i++) {
             int col = (i < 4) ? 0 : 1;
@@ -1231,12 +1651,28 @@ void app_crsf_render(gfx_t *g, uint32_t now_ms) {
             gfx_bar_graph(g, x + 14, y, 46, 7, (int)s_ch[base + i], 1000, 2000);
         }
     } else {
-        gfx_draw_str(g, 2, 12, "ELRS LINK STATS");
-        gfx_printf(g, 2, 23, "LQ  : %3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 66, 23, 58, 7, (int)s_link.lq_pct);
-        gfx_printf(g, 2, 34, "RSSI: %4d dBm", (int)s_link.rssi_dbm);
-        gfx_printf(g, 2, 44, "SNR : %+3d dB  %uHz", (int)s_link.snr_db, (unsigned)s_link.pkt_rate_hz);
-        gfx_printf(g, 2, 54, "PKTS: %lu", (unsigned long)s_pkts);
+        int rssi_pct = ((int)s_link.rssi_dbm + 120) * 100 / 90;
+        int snr_pct = ((int)s_link.snr_db + 10) * 100 / 25;
+        if (rssi_pct < 0) rssi_pct = 0;
+        if (rssi_pct > 100) rssi_pct = 100;
+        if (snr_pct < 0) snr_pct = 0;
+        if (snr_pct > 100) snr_pct = 100;
+
+        if (s_link.lq_pct < 70U) {
+            gfx_draw_str_inv(g, 2, 11, " ELRS LINK FAULT! ");
+        } else {
+            gfx_printf(g, 2, 11, "ELRS LINK  %uHz", (unsigned)s_link.pkt_rate_hz);
+        }
+        gfx_printf(g, 2, 22, "LQ  %3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar(g, 56, 22, 70, 7, (int)s_link.lq_pct);
+
+        gfx_printf(g, 2, 33, "RS %4d", (int)s_link.rssi_dbm);
+        gfx_progress_bar(g, 56, 33, 70, 7, rssi_pct);
+
+        gfx_printf(g, 2, 44, "SN %+3ddB", (int)s_link.snr_db);
+        gfx_progress_bar(g, 56, 44, 70, 7, snr_pct);
+
+        gfx_printf(g, 2, 55, "PKTS:%lu  DN:STK", (unsigned long)s_pkts);
     }
 }
 
@@ -1256,6 +1692,8 @@ static uint16_t s_freq_hz;
 static pwm_mode_t s_mode;
 static int s_sweep_dir;
 static uint32_t s_last_sweep_ms;
+static uint32_t s_last_wave_ms;
+static gfx_wave_t s_pwm_wave;
 
 void app_pwm_init(void) {
     s_armed = false;
@@ -1265,12 +1703,17 @@ void app_pwm_init(void) {
     s_mode = PWM_MODE_MANUAL;
     s_sweep_dir = 10;
     s_last_sweep_ms = 0;
+    s_last_wave_ms = 0;
+    gfx_wave_init(&s_pwm_wave);
 }
 
 void app_pwm_enter(void) {
     s_armed = false;
     s_arm_latched = false;
     s_pulse_us = 1000U;
+    s_last_wave_ms = 0;
+    gfx_wave_init(&s_pwm_wave);
+    gfx_wave_push(&s_pwm_wave, 1000);
     hal_pwm_set_us(1000U, s_freq_hz, false);
 }
 
@@ -1305,7 +1748,7 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
             s_arm_latched = true;
             s_pulse_us = (s_mode == PWM_MODE_CENTER) ? 1500U : 1000U;
             hal_buzzer_tone(2400, 120);
-            ui_toast_show("PWM ARMED!", 1000);
+            ui_toast_show("ARMED", 1000);
         } else if (up == HAL_EVT_PRESS) {
             s_freq_hz = (s_freq_hz == 50U) ? 300U : 50U;
         } else if (down == HAL_EVT_PRESS) {
@@ -1359,11 +1802,16 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         s_pulse_us = 1500U;
     }
 
+    if ((now_ms - s_last_wave_ms) >= 30U || s_last_wave_ms == 0U) {
+        s_last_wave_ms = now_ms;
+        gfx_wave_push(&s_pwm_wave, (int32_t)s_pulse_us);
+    }
+
     hal_pwm_set_us(s_pulse_us, s_freq_hz, true);
 }
 
 void app_pwm_render(gfx_t *g, uint32_t now_ms) {
-    static const char *kModeStr[3] = {"MANUAL", "SWEEP ", "CENTER"};
+    static const char *kModeStr[3] = {"MAN", "SWP", "CTR"};
     (void)now_ms;
 
     if (!s_armed) {
@@ -1371,15 +1819,15 @@ void app_pwm_render(gfx_t *g, uint32_t now_ms) {
         int pct = (int)((held * 100U) / PWM_ARM_HOLD_MS);
         if (pct > 100) pct = 100;
 
-        gfx_printf(g, 2, 12, "PWM TEST [SAFE] %uHz", (unsigned)s_freq_hz);
-        gfx_printf(g, 2, 23, "MODE: %s  PROPS OFF!", kModeStr[s_mode]);
+        gfx_printf(g, 2, 12, "PWM [SAFE]  %3uHz", (unsigned)s_freq_hz);
+        gfx_printf(g, 2, 23, "MODE:%s  PROPS OFF!", kModeStr[s_mode]);
         gfx_draw_str(g, 2, 35, "HOLD ENTER 1.5s TO ARM");
         gfx_progress_bar(g, 2, 46, 124, 10, pct);
     } else {
-        gfx_printf_inv(g, 2, 12, " ARMED! %s %uHz ", kModeStr[s_mode], (unsigned)s_freq_hz);
-        gfx_printf(g, 2, 24, "PULSE: %4u us", (unsigned)s_pulse_us);
-        gfx_bar_graph(g, 2, 36, 124, 12, (int)s_pulse_us, 1000, 2000);
-        gfx_draw_str(g, 2, 53, "UP/DN:STEP ENT:MD BK:OFF");
+        gfx_printf_inv(g, 2, 11, " ARMED %s %3uHz %4u ",
+                       kModeStr[s_mode], (unsigned)s_freq_hz, (unsigned)s_pulse_us);
+        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, 1000, 2000, false, "u");
+        gfx_draw_str(g, 2, 56, "UP/DN:US ENT:MD BK:OFF");
     }
 }
 
@@ -1414,22 +1862,39 @@ int lipo_soc_percent(uint32_t cell_mv) {
 }
 
 /* ==================== LiPo App State ==================== */
-static bool s_cont_mode;
+typedef enum {
+    LIPO_VIEW_MONITOR = 0,
+    LIPO_VIEW_WAVE    = 1,
+    LIPO_VIEW_CONT    = 2,
+    LIPO_VIEW_COUNT   = 3
+} lipo_view_t;
+
+static lipo_view_t s_view;
 static uint32_t s_pack_mv;
 static uint16_t s_cont_ohm;
 static uint32_t s_cycles;
 static uint32_t s_last_beep_ms;
+static uint32_t s_last_wave_ms;
+static bool s_prev_short;
+static gfx_wave_t s_vbat_wave;
 
 void app_lipo_init(void) {
-    s_cont_mode = false;
+    s_view = LIPO_VIEW_MONITOR;
     s_pack_mv = 0;
     s_cont_ohm = 9999U;
     s_cycles = hal_nv_get_cycles();
     s_last_beep_ms = 0;
+    s_last_wave_ms = 0;
+    s_prev_short = false;
+    gfx_wave_init(&s_vbat_wave);
 }
 
 void app_lipo_enter(void) {
+    s_view = LIPO_VIEW_MONITOR;
     s_cycles = hal_nv_get_cycles();
+    s_last_wave_ms = 0;
+    s_prev_short = false;
+    gfx_wave_init(&s_vbat_wave);
 }
 
 void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
@@ -1439,19 +1904,30 @@ void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     s_pack_mv = hal_adc_read_mv();
     s_cont_ohm = hal_continuity_read_ohm();
 
+    if ((now_ms - s_last_wave_ms) >= 40U || s_last_wave_ms == 0U) {
+        s_last_wave_ms = now_ms;
+        gfx_wave_push(&s_vbat_wave, (int32_t)s_pack_mv);
+    }
+
     if (enter == HAL_EVT_PRESS) {
-        s_cont_mode = !s_cont_mode;
-        if (!s_cont_mode) {
+        s_view = (lipo_view_t)((s_view + 1) % LIPO_VIEW_COUNT);
+        if (s_view != LIPO_VIEW_CONT) {
             hal_buzzer_stop();
         }
-        ui_toast_show(s_cont_mode ? "CONTINUITY ON" : "LIPO MONITOR", 800);
+        if (s_view == LIPO_VIEW_MONITOR) {
+            ui_toast_show("LIPO MONITOR", 700);
+        } else if (s_view == LIPO_VIEW_WAVE) {
+            ui_toast_show("VBAT SCOPE", 700);
+        } else {
+            ui_toast_show("CONTINUITY ON", 700);
+        }
     } else if (enter == HAL_EVT_HOLD) {
         s_cycles = 0;
         hal_nv_set_cycles(s_cycles);
-        ui_toast_show("CYCLES RESET", 900);
+        ui_toast_show("SAVED", 800);
     }
 
-    if (!s_cont_mode) {
+    if (s_view == LIPO_VIEW_MONITOR) {
         if (up == HAL_EVT_PRESS) {
             s_cycles++;
             hal_nv_set_cycles(s_cycles);
@@ -1459,8 +1935,13 @@ void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
             s_cycles--;
             hal_nv_set_cycles(s_cycles);
         }
-    } else {
-        if (s_cont_ohm < 25U) {
+    } else if (s_view == LIPO_VIEW_CONT) {
+        bool is_short = (s_cont_ohm < 25U);
+        if (is_short && !s_prev_short) {
+            ui_toast_show("FAULT", 900);
+        }
+        s_prev_short = is_short;
+        if (is_short) {
             if ((now_ms - s_last_beep_ms) >= 120U) {
                 s_last_beep_ms = now_ms;
                 hal_buzzer_tone(3100, 90);
@@ -1472,42 +1953,65 @@ void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
 }
 
 void app_lipo_render(gfx_t *g, uint32_t now_ms) {
+    uint8_t cells = lipo_detect_cells(s_pack_mv);
+    uint32_t cmv = lipo_cell_mv(s_pack_mv, cells);
     (void)now_ms;
 
-    if (s_cont_mode) {
+    if (s_view == LIPO_VIEW_CONT) {
         bool is_short = (s_cont_ohm < 25U);
         gfx_draw_str(g, 2, 12, "CONTINUITY BEEPER");
         if (is_short) {
-            gfx_draw_str_inv(g, 18, 25, "  !! SHORT !!  ");
+            gfx_draw_str_inv(g, 14, 24, " !! FAULT: SHORT !! ");
             gfx_printf(g, 20, 39, "R = %u Ohm (BEEP)", (unsigned)s_cont_ohm);
         } else {
             gfx_draw_str(g, 26, 25, "OPEN CIRCUIT");
             gfx_printf(g, 20, 39, "R > %u Ohm", (unsigned)s_cont_ohm);
         }
-        gfx_draw_str(g, 2, 54, "ENT:LIPO MODE  BK:EXIT");
+        gfx_draw_str(g, 2, 55, "ENT:MONITOR  BK:EXIT");
+        return;
+    }
+
+    if (s_view == LIPO_VIEW_WAVE) {
+        bool low_cell = (cells > 0U && cmv < 3500U);
+        if (low_cell) {
+            gfx_printf_inv(g, 2, 11, " LOW %uS %2lu.%02luV ",
+                           (unsigned)cells,
+                           (unsigned long)(s_pack_mv / 1000U),
+                           (unsigned long)((s_pack_mv % 1000U) / 10U));
+        } else {
+            gfx_printf(g, 2, 11, "VBAT %uS %2lu.%02luV",
+                       (unsigned)cells,
+                       (unsigned long)(s_pack_mv / 1000U),
+                       (unsigned long)((s_pack_mv % 1000U) / 10U));
+        }
+        gfx_wave_draw(g, &s_vbat_wave, 2, 21, 124, 33, 0, 26000, true, "m");
+        gfx_draw_str(g, 2, 56, "ENT:CONT  BK:MENU");
         return;
     }
 
     {
-        uint8_t cells = lipo_detect_cells(s_pack_mv);
-        uint32_t cmv = lipo_cell_mv(s_pack_mv, cells);
         int32_t delta = lipo_storage_delta_mv(cmv);
         int soc = lipo_soc_percent(cmv);
         int32_t abs_d = (delta < 0) ? -delta : delta;
+        bool low_cell = (cells > 0U && cmv < 3500U);
 
-        gfx_printf(g, 2, 12, "LIPO %uS  CYC:%lu", (unsigned)cells, (unsigned long)s_cycles);
-        gfx_printf(g, 2, 23, "TOT:%2lu.%02luV  %u.%02uV/c",
+        if (low_cell) {
+            gfx_printf_inv(g, 2, 11, " LIPO %uS LOW! CYC:%lu ", (unsigned)cells, (unsigned long)s_cycles);
+        } else {
+            gfx_printf(g, 2, 11, "LIPO %uS  CYC:%lu", (unsigned)cells, (unsigned long)s_cycles);
+        }
+        gfx_printf(g, 2, 22, "TOT:%2lu.%02luV  %u.%02uV/c",
                    (unsigned long)(s_pack_mv / 1000U),
                    (unsigned long)((s_pack_mv % 1000U) / 10U),
                    (unsigned)(cmv / 1000U),
                    (unsigned)((cmv % 1000U) / 10U));
-        gfx_printf(g, 2, 34, "STOR(3.80):%c%ld.%02ldV",
+        gfx_printf(g, 2, 33, "STOR(3.80):%c%ld.%02ldV",
                    (delta >= 0) ? '+' : '-',
                    (long)(abs_d / 1000),
                    (long)((abs_d % 1000) / 10));
         gfx_progress_bar(g, 2, 44, 92, 8, soc);
         gfx_printf(g, 98, 45, "%3d%%", soc);
-        gfx_draw_str(g, 2, 55, "UP/DN:CYC ENT:CONT");
+        gfx_draw_str(g, 2, 55, "UP/DN:CYC ENT:SCOPE");
     }
 }
 
@@ -1630,36 +2134,317 @@ void app_sniffer_render(gfx_t *g, uint32_t now_ms) {
 }
 
 
+/* ==================== firmware/src/apps/app_settings.c ==================== */
+#include <stdio.h>
+
+enum {
+    SET_ITEM_CONTRAST = 0,
+    SET_ITEM_FLIP     = 1,
+    SET_ITEM_MUTE     = 2,
+    SET_ITEM_AUTODIM  = 3,
+    SET_ITEM_RESET    = 4,
+    SET_ITEM_COUNT    = 5
+};
+
+static const uint32_t kAutoDimMs[4] = { 0U, 30000U, 60000U, 120000U };
+static const char *kAutoDimLabels[4] = { "OFF", "30s", "60s", "120s" };
+
+static hal_settings_t s_cfg;
+static int s_cursor;
+static int s_scroll;
+static bool s_editing_contrast;
+
+static void settings_apply_hal(void) {
+    hal_display_set_contrast(s_cfg.contrast);
+    hal_display_set_flip(s_cfg.flip_180 != 0U);
+    hal_buzzer_set_muted(s_cfg.buzzer_mute != 0U);
+}
+
+static void settings_save(void) {
+    hal_nv_save_settings(&s_cfg);
+}
+
+static void on_reset_confirm(bool confirmed) {
+    if (confirmed) {
+        app_settings_reset_defaults();
+        ui_toast_show("SAVED", 1000);
+        hal_buzzer_tone(2000, 50);
+    }
+}
+
+void app_settings_reset_defaults(void) {
+    s_cfg.contrast = SETTINGS_DEFAULT_CONTRAST;
+    s_cfg.flip_180 = SETTINGS_DEFAULT_FLIP;
+    s_cfg.buzzer_mute = SETTINGS_DEFAULT_MUTE;
+    s_cfg.auto_dim_idx = SETTINGS_DEFAULT_DIM_IDX;
+    settings_apply_hal();
+    settings_save();
+}
+
+void app_settings_init(void) {
+    hal_settings_t loaded;
+    s_cursor = 0;
+    s_scroll = 0;
+    s_editing_contrast = false;
+
+    if (hal_nv_load_settings(&loaded)) {
+        s_cfg = loaded;
+        if (s_cfg.auto_dim_idx > 3U) {
+            s_cfg.auto_dim_idx = SETTINGS_DEFAULT_DIM_IDX;
+        }
+        s_cfg.flip_180 = s_cfg.flip_180 ? 1U : 0U;
+        s_cfg.buzzer_mute = s_cfg.buzzer_mute ? 1U : 0U;
+    } else {
+        s_cfg.contrast = SETTINGS_DEFAULT_CONTRAST;
+        s_cfg.flip_180 = SETTINGS_DEFAULT_FLIP;
+        s_cfg.buzzer_mute = SETTINGS_DEFAULT_MUTE;
+        s_cfg.auto_dim_idx = SETTINGS_DEFAULT_DIM_IDX;
+    }
+    settings_apply_hal();
+}
+
+void app_settings_enter(void) {
+    s_cursor = 0;
+    s_scroll = 0;
+    s_editing_contrast = false;
+}
+
+uint8_t app_settings_get_contrast(void) {
+    return s_cfg.contrast;
+}
+
+bool app_settings_is_flipped(void) {
+    return s_cfg.flip_180 != 0U;
+}
+
+bool app_settings_is_muted(void) {
+    return s_cfg.buzzer_mute != 0U;
+}
+
+uint8_t app_settings_get_dim_idx(void) {
+    return s_cfg.auto_dim_idx;
+}
+
+uint32_t app_settings_get_dim_ms(void) {
+    return (s_cfg.auto_dim_idx < 4U) ? kAutoDimMs[s_cfg.auto_dim_idx] : 60000U;
+}
+
+void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
+                       hal_btn_event_t enter, hal_btn_event_t back) {
+    (void)now_ms;
+    (void)back;
+
+    if (s_editing_contrast) {
+        if (up == HAL_EVT_PRESS) {
+            int next = (int)s_cfg.contrast + 15;
+            if (next > 255) next = 255;
+            s_cfg.contrast = (uint8_t)next;
+            hal_display_set_contrast(s_cfg.contrast);
+        } else if (down == HAL_EVT_PRESS) {
+            int next = (int)s_cfg.contrast - 15;
+            if (next < 0) next = 0;
+            s_cfg.contrast = (uint8_t)next;
+            hal_display_set_contrast(s_cfg.contrast);
+        } else if (enter == HAL_EVT_PRESS) {
+            s_editing_contrast = false;
+            settings_save();
+            ui_toast_show("SAVED", 800);
+            hal_buzzer_tone(2100, 20);
+        }
+        return;
+    }
+
+    if (up == HAL_EVT_PRESS) {
+        s_cursor = (s_cursor + SET_ITEM_COUNT - 1) % SET_ITEM_COUNT;
+        hal_buzzer_tone(1800, 12);
+    } else if (down == HAL_EVT_PRESS) {
+        s_cursor = (s_cursor + 1) % SET_ITEM_COUNT;
+        hal_buzzer_tone(1600, 12);
+    } else if (enter == HAL_EVT_PRESS) {
+        switch (s_cursor) {
+        case SET_ITEM_CONTRAST:
+            s_editing_contrast = true;
+            break;
+        case SET_ITEM_FLIP:
+            s_cfg.flip_180 = s_cfg.flip_180 ? 0U : 1U;
+            hal_display_set_flip(s_cfg.flip_180 != 0U);
+            settings_save();
+            ui_toast_show("SAVED", 800);
+            hal_buzzer_tone(2000, 20);
+            break;
+        case SET_ITEM_MUTE:
+            s_cfg.buzzer_mute = s_cfg.buzzer_mute ? 0U : 1U;
+            hal_buzzer_set_muted(s_cfg.buzzer_mute != 0U);
+            settings_save();
+            if (s_cfg.buzzer_mute) {
+                ui_toast_show("MUTED", 900);
+            } else {
+                hal_buzzer_tone(2200, 30);
+                ui_toast_show("SAVED", 800);
+            }
+            break;
+        case SET_ITEM_AUTODIM:
+            s_cfg.auto_dim_idx = (uint8_t)((s_cfg.auto_dim_idx + 1U) % 4U);
+            settings_save();
+            ui_toast_show("SAVED", 800);
+            hal_buzzer_tone(2000, 20);
+            break;
+        case SET_ITEM_RESET:
+            ui_modal_open("RESET DEFAULTS", "Restore config?", on_reset_confirm);
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+void app_settings_render(gfx_t *g, uint32_t now_ms) {
+    int i;
+    const int visible = 4;
+    (void)now_ms;
+
+    if (s_cursor < s_scroll) {
+        s_scroll = s_cursor;
+    } else if (s_cursor >= s_scroll + visible) {
+        s_scroll = s_cursor - visible + 1;
+    }
+
+    for (i = 0; i < visible; i++) {
+        int idx = s_scroll + i;
+        int y = 12 + i * 11;
+        char line[24];
+        if (idx >= SET_ITEM_COUNT) break;
+
+        switch (idx) {
+        case SET_ITEM_CONTRAST:
+            if (s_editing_contrast) {
+                gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+                gfx_printf_inv(g, 4, y, "Contrast:[%3u]    ", (unsigned)s_cfg.contrast);
+                continue;
+            }
+            snprintf(line, sizeof(line), "Contrast : %3u", (unsigned)s_cfg.contrast);
+            break;
+        case SET_ITEM_FLIP:
+            snprintf(line, sizeof(line), "Flip 180 : %s", s_cfg.flip_180 ? "ON" : "OFF");
+            break;
+        case SET_ITEM_MUTE:
+            snprintf(line, sizeof(line), "Buzzer   : %s", s_cfg.buzzer_mute ? "MUTED" : "ON");
+            break;
+        case SET_ITEM_AUTODIM:
+            snprintf(line, sizeof(line), "Auto-Dim : %s", kAutoDimLabels[s_cfg.auto_dim_idx & 3U]);
+            break;
+        case SET_ITEM_RESET:
+            snprintf(line, sizeof(line), "Reset Defaults...");
+            break;
+        default:
+            line[0] = '\0';
+            break;
+        }
+
+        if (idx == s_cursor) {
+            gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+            gfx_printf_inv(g, 4, y, ">%-18s", line);
+        } else {
+            gfx_printf(g, 4, y, " %-18s", line);
+        }
+    }
+
+    /* Right scrollbar */
+    gfx_rect(g, 124, 11, 3, 44, true);
+    {
+        int thumb_y = 12 + (s_cursor * 34) / (SET_ITEM_COUNT - 1);
+        gfx_fill_rect(g, 125, thumb_y, 1, 8, true);
+    }
+
+    gfx_hline(g, 0, 56, HAL_DISPLAY_W, true);
+    if (s_editing_contrast) {
+        gfx_draw_str(g, 2, 57, "UP/DN:ADJ  ENT:SAVE");
+    } else {
+        gfx_draw_str(g, 2, 57, "ENT:TOGGLE  BK:MENU");
+    }
+}
+
+
 /* ==================== firmware/src/ui/menu.c ==================== */
 #include <string.h>
+
+#define BOOT_SPLASH_DURATION_MS 1400U
 
 static const char *kAppNames[APP_ID_COUNT] = {
     "MSP FC Tuner",
     "ELRS CRSF Mon",
     "PWM ESC Test",
     "LiPo & Cont.",
-    "I2C/UART Sniff"
+    "I2C/UART Sniff",
+    "Settings"
 };
 
 static const char *kAppTags[APP_ID_COUNT] = {
-    "MSP", "CRSF", "PWM", "LIPO", "BUS"
+    "MSP", "CRSF", "PWM", "LIPO", "BUS", "CFG"
 };
 
 static gfx_t s_gfx;
 static app_id_t s_active_app;
 static int s_menu_sel;
 static int s_menu_scroll;
+
+/* Toast banner state */
 static char s_toast_msg[24];
 static uint32_t s_toast_until_ms;
 
-void ui_toast_show(const char *msg, uint32_t duration_ms) {
+/* Modal confirmation dialog state */
+static bool s_modal_open;
+static bool s_modal_yes;
+static char s_modal_title[20];
+static char s_modal_msg[24];
+static ui_modal_cb_t s_modal_cb;
+
+/* Boot splash & self-test state */
+static bool s_boot_active;
+static uint32_t s_boot_start_ms;
+static uint8_t s_self_test_mask;
+
+/* Auto-dim idle tracking */
+static uint32_t s_last_activity_ms;
+static bool s_is_dimmed;
+
+static void copy_str_trunc(char *dst, size_t cap, const char *src) {
     size_t n;
+    if (!dst || cap == 0U) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap) n = cap - 1U;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+void ui_toast_show(const char *msg, uint32_t duration_ms) {
     if (!msg) return;
-    n = strlen(msg);
-    if (n >= sizeof(s_toast_msg)) n = sizeof(s_toast_msg) - 1U;
-    memcpy(s_toast_msg, msg, n);
-    s_toast_msg[n] = '\0';
+    copy_str_trunc(s_toast_msg, sizeof(s_toast_msg), msg);
     s_toast_until_ms = hal_millis() + duration_ms;
+}
+
+void ui_modal_open(const char *title, const char *msg, ui_modal_cb_t cb) {
+    s_modal_open = true;
+    s_modal_yes = false; /* Default to NO for safety */
+    copy_str_trunc(s_modal_title, sizeof(s_modal_title), title);
+    copy_str_trunc(s_modal_msg, sizeof(s_modal_msg), msg);
+    s_modal_cb = cb;
+}
+
+bool ui_modal_is_open(void) {
+    return s_modal_open;
+}
+
+bool os_is_booting(void) {
+    return s_boot_active;
+}
+
+bool os_is_dimmed(void) {
+    return s_is_dimmed;
 }
 
 void os_init(void) {
@@ -1670,6 +2455,20 @@ void os_init(void) {
     s_toast_msg[0] = '\0';
     s_toast_until_ms = 0;
 
+    s_modal_open = false;
+    s_modal_yes = false;
+    s_modal_title[0] = '\0';
+    s_modal_msg[0] = '\0';
+    s_modal_cb = NULL;
+
+    s_boot_active = true;
+    s_boot_start_ms = hal_millis();
+    s_self_test_mask = hal_self_test();
+
+    s_last_activity_ms = s_boot_start_ms;
+    s_is_dimmed = false;
+
+    app_settings_init();
     app_msp_init();
     app_crsf_init();
     app_pwm_init();
@@ -1685,6 +2484,41 @@ app_id_t os_get_active_app(void) {
     return s_active_app;
 }
 
+static void render_boot_splash(gfx_t *g, uint32_t now_ms) {
+    uint32_t elapsed = now_ms - s_boot_start_ms;
+    int pct = (int)((elapsed * 100U) / BOOT_SPLASH_DURATION_MS);
+    if (pct > 100) pct = 100;
+
+    /* Top commercial banner */
+    gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 11, true);
+    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.2");
+
+    /* Stylized quad emblem on left */
+    {
+        int cx = 22, cy = 29;
+        gfx_circle(g, cx, cy, 10, true);
+        gfx_line(g, cx - 7, cy - 7, cx + 7, cy + 7, true);
+        gfx_line(g, cx - 7, cy + 7, cx + 7, cy - 7, true);
+        gfx_fill_circle(g, cx - 8, cy - 8, 2, true);
+        gfx_fill_circle(g, cx + 8, cy - 8, 2, true);
+        gfx_fill_circle(g, cx - 8, cy + 8, 2, true);
+        gfx_fill_circle(g, cx + 8, cy + 8, 2, true);
+    }
+
+    /* Hardware self-test checklist revealed progressively */
+    gfx_printf(g, 42, 14, "OLED: %s",
+               (elapsed >= 120U) ? ((s_self_test_mask & HAL_SELFTEST_OLED) ? "OK" : "FAIL") : "...");
+    gfx_printf(g, 42, 23, "ADC : %s",
+               (elapsed >= 320U) ? ((s_self_test_mask & HAL_SELFTEST_ADC) ? "OK" : "FAIL") : "...");
+    gfx_printf(g, 42, 32, "UART: %s",
+               (elapsed >= 520U) ? ((s_self_test_mask & HAL_SELFTEST_UART) ? "OK" : "FAIL") : "...");
+    gfx_printf(g, 42, 41, "PWM : %s",
+               (elapsed >= 720U) ? ((s_self_test_mask & HAL_SELFTEST_PWM) ? "OK" : "FAIL") : "...");
+
+    gfx_progress_bar(g, 2, 52, 74, 9, pct);
+    gfx_draw_str(g, 80, 53, "BK:SKIP");
+}
+
 static void render_status_bar(gfx_t *g) {
     uint32_t mv = hal_adc_read_mv();
     uint8_t cells = lipo_detect_cells(mv);
@@ -1692,8 +2526,11 @@ static void render_status_bar(gfx_t *g) {
 
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 9, true);
     gfx_printf_inv(g, 2, 1, "DUKE:%-4s", tag);
+    if (app_settings_is_muted()) {
+        gfx_draw_str_inv(g, 58, 1, "M");
+    }
     if (cells > 0U) {
-        gfx_printf_inv(g, 66, 1, "%2lu.%01luV %uS",
+        gfx_printf_inv(g, 68, 1, "%2lu.%01luV %uS",
                        (unsigned long)(mv / 1000U),
                        (unsigned long)((mv % 1000U) / 100U),
                        (unsigned)cells);
@@ -1734,16 +2571,22 @@ static void render_main_menu(gfx_t *g) {
     gfx_draw_str(g, 2, 57, "UP/DN:SEL  ENT:OPEN");
 }
 
-static void render_toast(gfx_t *g, uint32_t now_ms) {
-    if (s_toast_msg[0] != '\0' && now_ms < s_toast_until_ms) {
-        int len = (int)strlen(s_toast_msg);
-        int w = len * 6 + 10;
-        int x;
-        if (w > 122) w = 122;
-        x = (HAL_DISPLAY_W - w) / 2;
-        gfx_fill_rect(g, x, 24, w, 15, false);
-        gfx_rect(g, x, 24, w, 15, true);
-        gfx_draw_str(g, x + 5, 28, s_toast_msg);
+static void update_auto_dim(uint32_t now_ms, bool any_input) {
+    uint32_t timeout_ms = app_settings_get_dim_ms();
+    if (any_input) {
+        s_last_activity_ms = now_ms;
+        if (s_is_dimmed) {
+            s_is_dimmed = false;
+            hal_display_set_contrast(app_settings_get_contrast());
+        }
+        return;
+    }
+    if (timeout_ms > 0U && !s_is_dimmed && (now_ms - s_last_activity_ms) >= timeout_ms) {
+        uint8_t base = app_settings_get_contrast();
+        uint8_t dim_val = (uint8_t)(base / 6U);
+        if (dim_val < 12U) dim_val = 12U;
+        s_is_dimmed = true;
+        hal_display_set_contrast(dim_val);
     }
 }
 
@@ -1752,8 +2595,45 @@ void os_tick(uint32_t now_ms) {
     hal_btn_event_t down = hal_btn_poll(HAL_BTN_DOWN);
     hal_btn_event_t enter = hal_btn_poll(HAL_BTN_ENTER);
     hal_btn_event_t back = hal_btn_poll(HAL_BTN_BACK);
+    bool any_input = (up != HAL_EVT_NONE || down != HAL_EVT_NONE ||
+                      enter != HAL_EVT_NONE || back != HAL_EVT_NONE);
 
-    if (s_active_app == APP_ID_MENU) {
+    update_auto_dim(now_ms, any_input);
+
+    /* Boot splash & self-test phase */
+    if (s_boot_active) {
+        if (back == HAL_EVT_PRESS || (now_ms - s_boot_start_ms) >= BOOT_SPLASH_DURATION_MS) {
+            s_boot_active = false;
+            if ((s_self_test_mask & 0x0FU) != 0x0FU) {
+                ui_toast_show("FAULT", 1200);
+            }
+        } else {
+            gfx_clear(&s_gfx);
+            render_boot_splash(&s_gfx, now_ms);
+            hal_display_flush(s_gfx.fb);
+            return;
+        }
+    }
+
+    /* Modal confirmation dialog intercepts input when active */
+    if (s_modal_open) {
+        if (up == HAL_EVT_PRESS || down == HAL_EVT_PRESS) {
+            s_modal_yes = !s_modal_yes;
+            hal_buzzer_tone(1700, 12);
+        } else if (enter == HAL_EVT_PRESS) {
+            ui_modal_cb_t cb = s_modal_cb;
+            bool ans = s_modal_yes;
+            s_modal_open = false;
+            s_modal_cb = NULL;
+            if (cb) cb(ans);
+        } else if (back == HAL_EVT_PRESS) {
+            ui_modal_cb_t cb = s_modal_cb;
+            s_modal_open = false;
+            s_modal_cb = NULL;
+            hal_buzzer_tone(1100, 15);
+            if (cb) cb(false);
+        }
+    } else if (s_active_app == APP_ID_MENU) {
         if (up == HAL_EVT_PRESS) {
             s_menu_sel = (s_menu_sel + APP_ID_COUNT - 1) % APP_ID_COUNT;
             hal_buzzer_tone(1800, 15);
@@ -1764,11 +2644,12 @@ void os_tick(uint32_t now_ms) {
             s_active_app = (app_id_t)s_menu_sel;
             hal_buzzer_tone(2200, 25);
             switch (s_active_app) {
-            case APP_ID_MSP:     app_msp_enter(); break;
-            case APP_ID_CRSF:    app_crsf_enter(); break;
-            case APP_ID_PWM:     app_pwm_enter(); break;
-            case APP_ID_LIPO:    app_lipo_enter(); break;
-            case APP_ID_SNIFFER: app_sniffer_enter(); break;
+            case APP_ID_MSP:      app_msp_enter(); break;
+            case APP_ID_CRSF:     app_crsf_enter(); break;
+            case APP_ID_PWM:      app_pwm_enter(); break;
+            case APP_ID_LIPO:     app_lipo_enter(); break;
+            case APP_ID_SNIFFER:  app_sniffer_enter(); break;
+            case APP_ID_SETTINGS: app_settings_enter(); break;
             default: break;
             }
         }
@@ -1782,11 +2663,12 @@ void os_tick(uint32_t now_ms) {
             s_active_app = APP_ID_MENU;
         } else {
             switch (s_active_app) {
-            case APP_ID_MSP:     app_msp_tick(now_ms, up, down, enter, back); break;
-            case APP_ID_CRSF:    app_crsf_tick(now_ms, up, down, enter, back); break;
-            case APP_ID_PWM:     app_pwm_tick(now_ms, up, down, enter, back); break;
-            case APP_ID_LIPO:    app_lipo_tick(now_ms, up, down, enter, back); break;
-            case APP_ID_SNIFFER: app_sniffer_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_MSP:      app_msp_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_CRSF:     app_crsf_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_PWM:      app_pwm_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_LIPO:     app_lipo_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_SNIFFER:  app_sniffer_tick(now_ms, up, down, enter, back); break;
+            case APP_ID_SETTINGS: app_settings_tick(now_ms, up, down, enter, back); break;
             default: break;
             }
         }
@@ -1796,16 +2678,24 @@ void os_tick(uint32_t now_ms) {
     render_status_bar(&s_gfx);
 
     switch (s_active_app) {
-    case APP_ID_MENU:    render_main_menu(&s_gfx); break;
-    case APP_ID_MSP:     app_msp_render(&s_gfx, now_ms); break;
-    case APP_ID_CRSF:    app_crsf_render(&s_gfx, now_ms); break;
-    case APP_ID_PWM:     app_pwm_render(&s_gfx, now_ms); break;
-    case APP_ID_LIPO:    app_lipo_render(&s_gfx, now_ms); break;
-    case APP_ID_SNIFFER: app_sniffer_render(&s_gfx, now_ms); break;
+    case APP_ID_MENU:     render_main_menu(&s_gfx); break;
+    case APP_ID_MSP:      app_msp_render(&s_gfx, now_ms); break;
+    case APP_ID_CRSF:     app_crsf_render(&s_gfx, now_ms); break;
+    case APP_ID_PWM:      app_pwm_render(&s_gfx, now_ms); break;
+    case APP_ID_LIPO:     app_lipo_render(&s_gfx, now_ms); break;
+    case APP_ID_SNIFFER:  app_sniffer_render(&s_gfx, now_ms); break;
+    case APP_ID_SETTINGS: app_settings_render(&s_gfx, now_ms); break;
     default: break;
     }
 
-    render_toast(&s_gfx, now_ms);
+    if (s_modal_open) {
+        gfx_draw_modal(&s_gfx, s_modal_title, s_modal_msg, s_modal_yes);
+    }
+
+    if (s_toast_msg[0] != '\0' && now_ms < s_toast_until_ms) {
+        gfx_draw_toast(&s_gfx, s_toast_msg);
+    }
+
     hal_display_flush(s_gfx.fb);
 }
 
@@ -1858,6 +2748,9 @@ static bool s_pwm_en;
 static uint32_t s_last_crsf_ms;
 static uint32_t s_uart_bytes;
 static uint32_t s_tick_now;
+static uint32_t s_eeprom_writes;
+static bool s_has_settings;
+static hal_settings_t s_nv_settings;
 
 void mock_drone_init(void) {
     mock_drone_reset();
@@ -1885,6 +2778,9 @@ void mock_drone_reset(void) {
     s_last_crsf_ms = 0;
     s_uart_bytes = 0;
     s_tick_now = 0;
+    s_eeprom_writes = 0;
+    s_has_settings = false;
+    memset(&s_nv_settings, 0, sizeof(s_nv_settings));
 }
 
 static void fc_handle_msp(const msp_frame_t *req) {
@@ -1921,6 +2817,9 @@ static void fc_handle_msp(const msp_frame_t *req) {
         s_fc_vtx_pwr  = req->payload[2];
         n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_SET_VTX_CONFIG, NULL, 0U);
     } else if (req->cmd == MSP_CMD_EEPROM_WRITE || req->cmd == MSP_CMD_REBOOT) {
+        if (req->cmd == MSP_CMD_EEPROM_WRITE) {
+            s_eeprom_writes++;
+        }
         n = msp_encode_v1(resp, sizeof(resp), '>', req->cmd, NULL, 0U);
     }
 
@@ -2010,7 +2909,16 @@ void mock_drone_set_pwm(uint16_t us, uint16_t freq_hz, bool enabled) {
 }
 
 uint32_t mock_drone_get_vbat_mv(void) {
-    return s_vbat_mv;
+    if (s_vbat_mv < 2500U) {
+        return s_vbat_mv;
+    }
+    /* Subtle realistic +/-35mV load ripple for live waveform rendering */
+    {
+        double t = (double)s_tick_now * 0.004;
+        int32_t ripple = (int32_t)(sin(t) * 35.0 + cos(t * 2.3) * 15.0);
+        int32_t v = (int32_t)s_vbat_mv + ripple;
+        return (v > 0) ? (uint32_t)v : 0U;
+    }
 }
 
 uint16_t mock_drone_get_continuity_ohm(void) {
@@ -2077,6 +2985,22 @@ bool mock_drone_get_pwm_enabled(void) {
     return s_pwm_en;
 }
 
+uint32_t mock_drone_get_eeprom_writes(void) {
+    return s_eeprom_writes;
+}
+
+bool mock_drone_load_settings(hal_settings_t *out) {
+    if (!out || !s_has_settings) return false;
+    *out = s_nv_settings;
+    return true;
+}
+
+void mock_drone_save_settings(const hal_settings_t *in) {
+    if (!in) return;
+    s_nv_settings = *in;
+    s_has_settings = true;
+}
+
 
 /* ==================== WOKWI ARDUINO HAL + MAIN ==================== */
 static Adafruit_SSD1306 g_oled(OLED_WIDTH, OLED_HEIGHT, &Wire, -1);
@@ -2089,6 +3013,8 @@ static uint32_t g_btn_debounce_ms[HAL_BTN_COUNT];
 static uint32_t g_btn_press_start[HAL_BTN_COUNT];
 static bool     g_btn_hold_fired[HAL_BTN_COUNT];
 static hal_btn_event_t g_btn_evt[HAL_BTN_COUNT];
+static bool     g_buzzer_muted = false;
+static bool     g_oled_ready = false;
 
 extern "C" uint32_t hal_millis(void) {
   return (uint32_t)millis();
@@ -2099,6 +3025,23 @@ extern "C" void hal_display_flush(const uint8_t *fb) {
   if (dst && fb) {
     memcpy(dst, fb, HAL_FB_SIZE);
     g_oled.display();
+  }
+}
+
+extern "C" void hal_display_set_contrast(uint8_t contrast) {
+  if (!g_oled_ready) return;
+  g_oled.ssd1306_command(0x81);
+  g_oled.ssd1306_command(contrast);
+}
+
+extern "C" void hal_display_set_flip(bool flipped) {
+  if (!g_oled_ready) return;
+  if (flipped) {
+    g_oled.ssd1306_command(0xA0);
+    g_oled.ssd1306_command(0xC0);
+  } else {
+    g_oled.ssd1306_command(0xA1);
+    g_oled.ssd1306_command(0xC8);
   }
 }
 
@@ -2121,12 +3064,21 @@ extern "C" uint32_t hal_btn_held_ms(hal_btn_id_t btn) {
 }
 
 extern "C" void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms) {
-  if (freq_hz == 0) { noTone(PIN_BUZZER); return; }
+  if (g_buzzer_muted || freq_hz == 0) { noTone(PIN_BUZZER); return; }
   tone(PIN_BUZZER, freq_hz, duration_ms);
 }
 
 extern "C" void hal_buzzer_stop(void) {
   noTone(PIN_BUZZER);
+}
+
+extern "C" void hal_buzzer_set_muted(bool muted) {
+  g_buzzer_muted = muted;
+  if (muted) noTone(PIN_BUZZER);
+}
+
+extern "C" bool hal_buzzer_is_muted(void) {
+  return g_buzzer_muted;
 }
 
 extern "C" size_t hal_msp_write(const uint8_t *buf, size_t len) {
@@ -2169,6 +3121,18 @@ extern "C" void hal_nv_set_cycles(uint32_t cycles) {
   mock_drone_set_cycles(cycles);
 }
 
+extern "C" uint8_t hal_self_test(void) {
+  return (uint8_t)(HAL_SELFTEST_OLED | HAL_SELFTEST_ADC | HAL_SELFTEST_UART | HAL_SELFTEST_PWM);
+}
+
+extern "C" bool hal_nv_load_settings(hal_settings_t *out) {
+  return mock_drone_load_settings(out);
+}
+
+extern "C" void hal_nv_save_settings(const hal_settings_t *in) {
+  mock_drone_save_settings(in);
+}
+
 static void poll_gpio_buttons(uint32_t now) {
   for (int i = 0; i < HAL_BTN_COUNT; i++) {
     bool pressed = (digitalRead(g_btn_pins[i]) == LOW);
@@ -2201,6 +3165,8 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   if (!g_oled.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
     Serial.println("SSD1306 init failed");
+  } else {
+    g_oled_ready = true;
   }
   g_oled.clearDisplay();
   g_oled.display();

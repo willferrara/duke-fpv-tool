@@ -2,6 +2,9 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <math.h>
+
+#define GFX_PI 3.14159265358979323846
 
 /* Classic 5x7 ASCII bitmap font (0x20..0x7E), column-major, LSB = top row */
 static const uint8_t s_font5x7[95][5] = {
@@ -179,6 +182,313 @@ void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
     for (r = 0; r < h; r++) {
         gfx_hline(g, x, y + r, w, on);
     }
+}
+
+void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on) {
+    int x = r;
+    int y = 0;
+    int err = 1 - r;
+    if (r < 0) return;
+    if (r == 0) {
+        gfx_set_pixel(g, cx, cy, on);
+        return;
+    }
+    while (x >= y) {
+        gfx_set_pixel(g, cx + x, cy + y, on);
+        gfx_set_pixel(g, cx + y, cy + x, on);
+        gfx_set_pixel(g, cx - y, cy + x, on);
+        gfx_set_pixel(g, cx - x, cy + y, on);
+        gfx_set_pixel(g, cx - x, cy - y, on);
+        gfx_set_pixel(g, cx - y, cy - x, on);
+        gfx_set_pixel(g, cx + y, cy - x, on);
+        gfx_set_pixel(g, cx + x, cy - y, on);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+void gfx_fill_circle(gfx_t *g, int cx, int cy, int r, bool on) {
+    int x = r;
+    int y = 0;
+    int err = 1 - r;
+    if (r < 0) return;
+    if (r == 0) {
+        gfx_set_pixel(g, cx, cy, on);
+        return;
+    }
+    while (x >= y) {
+        gfx_hline(g, cx - x, cy + y, 2 * x + 1, on);
+        gfx_hline(g, cx - x, cy - y, 2 * x + 1, on);
+        gfx_hline(g, cx - y, cy + x, 2 * y + 1, on);
+        gfx_hline(g, cx - y, cy - x, 2 * y + 1, on);
+        y++;
+        if (err < 0) {
+            err += 2 * y + 1;
+        } else {
+            x--;
+            err += 2 * (y - x) + 1;
+        }
+    }
+}
+
+static void gfx_line_clipped(gfx_t *g, int x0, int y0, int x1, int y1,
+                             int clip_x, int clip_y, int clip_w, int clip_h, bool on) {
+    int dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int sx = (x0 < x1) ? 1 : -1;
+    int dy = -((y1 > y0) ? (y1 - y0) : (y0 - y1));
+    int sy = (y0 < y1) ? 1 : -1;
+    int err = dx + dy;
+    int x_max = clip_x + clip_w - 1;
+    int y_max = clip_y + clip_h - 1;
+    for (;;) {
+        if (x0 >= clip_x && x0 <= x_max && y0 >= clip_y && y0 <= y_max) {
+            gfx_set_pixel(g, x0, y0, on);
+        }
+        if (x0 == x1 && y0 == y1) {
+            break;
+        }
+        {
+            int e2 = 2 * err;
+            if (e2 >= dy) {
+                err += dy;
+                x0 += sx;
+            }
+            if (e2 <= dx) {
+                err += dx;
+                y0 += sy;
+            }
+        }
+    }
+}
+
+void gfx_stick_box(gfx_t *g, int x, int y, int size, int ch_x_us, int ch_y_us, const char *label) {
+    int inner = size - 6;
+    int cx = x + size / 2;
+    int cy = y + size / 2;
+    int dx, dy, px, py;
+
+    if (size < 12) return;
+    if (ch_x_us < 1000) ch_x_us = 1000;
+    if (ch_x_us > 2000) ch_x_us = 2000;
+    if (ch_y_us < 1000) ch_y_us = 1000;
+    if (ch_y_us > 2000) ch_y_us = 2000;
+
+    gfx_rect(g, x, y, size, size, true);
+    /* Dotted center crosshairs */
+    for (dx = x + 2; dx < x + size - 2; dx += 3) {
+        gfx_set_pixel(g, dx, cy, true);
+    }
+    for (dy = y + 2; dy < y + size - 2; dy += 3) {
+        gfx_set_pixel(g, cx, dy, true);
+    }
+
+    /* Map 1000..2000us to inner box; Y is inverted (2000us = top) */
+    px = x + 3 + ((ch_x_us - 1000) * inner) / 1000;
+    py = y + 3 + ((2000 - ch_y_us) * inner) / 1000;
+    gfx_fill_circle(g, px, py, 2, true);
+
+    if (label && label[0] != '\0') {
+        int lw = (int)strlen(label) * 6;
+        int lx = x + (size - lw) / 2;
+        gfx_draw_str(g, lx, y + size + 2, label);
+    }
+}
+
+void gfx_horizon(gfx_t *g, int x, int y, int w, int h, int16_t roll_ddeg, int16_t pitch_ddeg) {
+    int cx = x + w / 2;
+    int cy = y + h / 2;
+    double roll_rad = ((double)roll_ddeg / 10.0) * (GFX_PI / 180.0);
+    double cos_r = cos(roll_rad);
+    double sin_r = sin(roll_rad);
+    double pitch_px = ((double)pitch_ddeg / 10.0) * ((double)h / 70.0);
+    int half_len = (w > h ? w : h) / 2 + 4;
+    int ix0, iy0, ix1, iy1;
+    int ladder;
+
+    if (w < 16 || h < 16) return;
+
+    /* Frame */
+    gfx_fill_rect(g, x, y, w, h, false);
+    gfx_rect(g, x, y, w, h, true);
+
+    /* Main artificial horizon line */
+    {
+        double ox = (double)cx + sin_r * pitch_px;
+        double oy = (double)cy + cos_r * pitch_px;
+        ix0 = (int)(ox - cos_r * (double)half_len);
+        iy0 = (int)(oy + sin_r * (double)half_len);
+        ix1 = (int)(ox + cos_r * (double)half_len);
+        iy1 = (int)(oy - sin_r * (double)half_len);
+        gfx_line_clipped(g, ix0, iy0, ix1, iy1, x + 1, y + 1, w - 2, h - 2, true);
+    }
+
+    /* Pitch ladder rungs at +/- 15 deg */
+    for (ladder = -1; ladder <= 1; ladder += 2) {
+        double p_off = pitch_px + (double)ladder * 15.0 * ((double)h / 70.0);
+        double ox = (double)cx + sin_r * p_off;
+        double oy = (double)cy + cos_r * p_off;
+        int rlen = 7;
+        ix0 = (int)(ox - cos_r * (double)rlen);
+        iy0 = (int)(oy + sin_r * (double)rlen);
+        ix1 = (int)(ox + cos_r * (double)rlen);
+        iy1 = (int)(oy - sin_r * (double)rlen);
+        gfx_line_clipped(g, ix0, iy0, ix1, iy1, x + 1, y + 1, w - 2, h - 2, true);
+    }
+
+    /* Fixed center aircraft reticle (- v -) */
+    gfx_hline(g, cx - 8, cy, 5, true);
+    gfx_hline(g, cx + 4, cy, 5, true);
+    gfx_line(g, cx - 2, cy, cx, cy + 2, true);
+    gfx_line(g, cx, cy + 2, cx + 2, cy, true);
+
+    /* Side bank reference ticks */
+    gfx_hline(g, x + 1, cy, 3, true);
+    gfx_hline(g, x + w - 4, cy, 3, true);
+    gfx_vline(g, cx, y + 1, 3, true);
+}
+
+void gfx_wave_init(gfx_wave_t *w) {
+    if (!w) return;
+    memset(w, 0, sizeof(*w));
+}
+
+void gfx_wave_push(gfx_wave_t *w, int32_t val) {
+    if (!w) return;
+    w->samples[w->head] = val;
+    w->head = (uint16_t)((w->head + 1U) % GFX_WAVE_CAP);
+    if (w->count < GFX_WAVE_CAP) {
+        w->count++;
+    }
+}
+
+void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
+                   int32_t min_v, int32_t max_v, bool auto_scale, const char *unit) {
+    int plot_x = x;
+    int plot_y = y;
+    int plot_w = width;
+    int plot_h = height;
+    int32_t lo = min_v;
+    int32_t hi = max_v;
+    int i, n, start_idx;
+    int prev_px = 0, prev_py = 0;
+
+    if (!w || plot_w < 16 || plot_h < 12) return;
+
+    gfx_rect(g, plot_x, plot_y, plot_w, plot_h, true);
+
+    /* Horizontal dotted midline */
+    for (i = plot_x + 2; i < plot_x + plot_w - 2; i += 4) {
+        gfx_set_pixel(g, i, plot_y + plot_h / 2, true);
+    }
+
+    n = (int)w->count;
+    if (n > plot_w - 4) {
+        n = plot_w - 4;
+    }
+    if (n <= 0) {
+        return;
+    }
+
+    start_idx = ((int)w->head - n + GFX_WAVE_CAP) % GFX_WAVE_CAP;
+
+    if (auto_scale) {
+        lo = w->samples[start_idx];
+        hi = lo;
+        for (i = 1; i < n; i++) {
+            int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+            if (v < lo) lo = v;
+            if (v > hi) hi = v;
+        }
+        if (hi - lo < 10) {
+            lo -= 5;
+            hi += 5;
+        }
+    }
+    if (hi <= lo) {
+        hi = lo + 1;
+    }
+
+    for (i = 0; i < n; i++) {
+        int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+        int32_t clamped = v;
+        int px, py;
+        if (clamped < lo) clamped = lo;
+        if (clamped > hi) clamped = hi;
+        px = plot_x + 2 + ((n > 1) ? (i * (plot_w - 5)) / (n - 1) : 0);
+        py = plot_y + plot_h - 2 - (int)(((int64_t)(clamped - lo) * (int64_t)(plot_h - 4)) / (int64_t)(hi - lo));
+        if (i == 0) {
+            gfx_set_pixel(g, px, py, true);
+        } else {
+            gfx_line_clipped(g, prev_px, prev_py, px, py,
+                             plot_x + 1, plot_y + 1, plot_w - 2, plot_h - 2, true);
+        }
+        prev_px = px;
+        prev_py = py;
+    }
+
+    /* Compact min/max labels inside top-right / bottom-right corner */
+    {
+        char hi_buf[16];
+        char lo_buf[16];
+        const char *u = unit ? unit : "";
+        int hi_w, lo_w;
+        snprintf(hi_buf, sizeof(hi_buf), "%ld%s", (long)hi, u);
+        snprintf(lo_buf, sizeof(lo_buf), "%ld%s", (long)lo, u);
+        hi_w = (int)strlen(hi_buf) * 6;
+        lo_w = (int)strlen(lo_buf) * 6;
+        gfx_fill_rect(g, plot_x + plot_w - hi_w - 2, plot_y + 1, hi_w + 1, 8, false);
+        gfx_draw_str(g, plot_x + plot_w - hi_w - 1, plot_y + 2, hi_buf);
+        gfx_fill_rect(g, plot_x + plot_w - lo_w - 2, plot_y + plot_h - 9, lo_w + 1, 8, false);
+        gfx_draw_str(g, plot_x + plot_w - lo_w - 1, plot_y + plot_h - 8, lo_buf);
+    }
+}
+
+void gfx_draw_modal(gfx_t *g, const char *title, const char *msg, bool yes_selected) {
+    int bx = 10, by = 14, bw = 108, bh = 40;
+    gfx_fill_rect(g, bx, by, bw, bh, false);
+    gfx_rect(g, bx, by, bw, bh, true);
+    gfx_fill_rect(g, bx + 1, by + 1, bw - 2, 9, true);
+    if (title) {
+        int tw = (int)strlen(title) * 6;
+        int tx = bx + (bw - tw) / 2;
+        if (tx < bx + 3) tx = bx + 3;
+        gfx_draw_str_inv(g, tx, by + 2, title);
+    }
+    if (msg) {
+        int mw = (int)strlen(msg) * 6;
+        int mx = bx + (bw - mw) / 2;
+        if (mx < bx + 3) mx = bx + 3;
+        gfx_draw_str(g, mx, by + 14, msg);
+    }
+    if (!yes_selected) {
+        gfx_fill_rect(g, bx + 12, by + 26, 36, 10, true);
+        gfx_draw_str_inv(g, bx + 18, by + 28, "[NO]");
+        gfx_rect(g, bx + 60, by + 26, 36, 10, true);
+        gfx_draw_str(g, bx + 63, by + 28, "[YES]");
+    } else {
+        gfx_rect(g, bx + 12, by + 26, 36, 10, true);
+        gfx_draw_str(g, bx + 18, by + 28, "[NO]");
+        gfx_fill_rect(g, bx + 60, by + 26, 36, 10, true);
+        gfx_draw_str_inv(g, bx + 63, by + 28, "[YES]");
+    }
+}
+
+void gfx_draw_toast(gfx_t *g, const char *msg) {
+    int len, w, x;
+    if (!msg || msg[0] == '\0') return;
+    len = (int)strlen(msg);
+    w = len * 6 + 12;
+    if (w > 124) w = 124;
+    x = (HAL_DISPLAY_W - w) / 2;
+    gfx_fill_rect(g, x - 1, 22, w + 2, 17, false);
+    gfx_rect(g, x, 23, w, 15, true);
+    gfx_fill_rect(g, x + 2, 25, w - 4, 11, true);
+    gfx_draw_str_inv(g, x + 6, 27, msg);
 }
 
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {

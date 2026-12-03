@@ -1,22 +1,29 @@
-# duke-fpv-tool
+# duke-fpv-tool (OS v0.2)
 
-Dual-target **Pocket FPV Drone Field Bench Multitool** featuring a 100% portable C99 128x64 OLED OS, real **ESP32-S3 / ESP32-C3** PlatformIO firmware, zero-dependency **Windows 60 FPS Win32 GDI simulator**, and an auto-generated **Wokwi** circuit + single-file Arduino bundle.
+Dual-target **Pocket FPV Drone Field Bench Multitool** featuring a commercial-grade, 100% portable C99 128x64 OLED OS, real **ESP32-S3 / ESP32-C3** PlatformIO firmware, zero-dependency **Windows 60 FPS Win32 GDI simulator**, and an auto-generated **Wokwi** circuit + single-file Arduino bundle.
+
+## Commercial OS v0.2 Highlights
+
+- **Animated Boot Splash & Hardware Self-Test:** Startup quad emblem + progressive `OLED` / `ADC` / `UART` / `PWM` probe with instant `BACK` skip.
+- **Crisp 1-Bit Graphics Engine (`gfx.c`):** Bresenham lines, hollow/filled rectangles & circles, dual-stick gimbal renderer, 2D artificial horizon with pitch ladder & roll bank, rolling ring-buffer waveform oscilloscope with min/max labels, modal confirmation dialogs, and timed toast banners (`SAVED`, `ARMED`, `MUTED`, `FAULT`).
+- **System Settings (`app_settings.c`):** Live SSD1306 contrast (`0..255` via `0x81`), 180-degree display flip (SSD1306 segment/COM remap), buzzer mute (`M` status badge), idle Auto-Dim (`OFF` / `30s` / `60s` / `120s`), and modal Reset to Defaults.
 
 ## Features & Bench Apps
 
 | App | Capabilities |
 | --- | --- |
-| **MSP FC Tuner** (`app_msp.c`) | Betaflight/INAV MSP v1 encoder/decoder + XOR CRC, live gyro/attitude artificial horizon, interactive Roll/Pitch/Yaw PID editor, VTX Band/Channel/Power editor, EEPROM Save & FC Reboot confirm |
-| **ELRS CRSF Monitor** (`app_crsf.c`) | ExpressLRS CRSF frame parser + CRC8-DVB-S2 verification, live 16-channel 11-bit stick bar graphs (CH1-8 / CH9-16), LQ%, RSSI (dBm), SNR (dB), and packet rate (Hz) |
-| **PWM / ESC Tester** (`app_pwm.c`) | `1000-2000 us` step control (50Hz/300Hz), auto-sweep mode, instant `1500 us` center lock, mandatory **1.5s hold-ENTER** arming safety gate with instant BACK disarm |
-| **LiPo & Continuity** (`app_lipo.c`) | 1S-6S auto-cell detection, total & per-cell voltage, storage-charge delta (`3.80V/cell`), SoC bar, low-ohm continuity short beeper, and persistent pack cycle counter |
+| **MSP FC Tuner** (`app_msp.c`) | Betaflight/INAV MSP v1 encoder/decoder + XOR CRC, live 2D artificial horizon + attitude readout, interactive Roll/Pitch/Yaw PID editor, VTX Band/Channel/Power editor, and modal-confirmed EEPROM Save & FC Reboot |
+| **ELRS CRSF Monitor** (`app_crsf.c`) | ExpressLRS CRSF frame parser + CRC8-DVB-S2 verification, live Mode 2 dual-stick gimbal visualization + LQ/RSSI/SNR/Hz telemetry bars, 16-channel 11-bit bar graphs (CH1-8 / CH9-16), and low-LQ fault banner |
+| **PWM / ESC Tester** (`app_pwm.c`) | `1000-2000 us` step control (50Hz/300Hz), auto-sweep & `1500 us` center lock, mandatory **1.5s hold-ENTER** arming safety gate with instant `BACK` disarm, and real-time scrolling PWM waveform trace |
+| **LiPo & Continuity** (`app_lipo.c`) | 1S-6S auto-cell detection, total & per-cell voltage, storage-charge delta (`3.80V/cell`), SoC bar, real-time scrolling voltage oscilloscope (`VBAT SCOPE`), low-cell/short `FAULT` alerts, continuity short beeper, and persistent cycle counter |
 | **I2C / UART Sniffer** (`app_sniffer.c`) | I2C bus scanner (`0x08-0x77`) identifying common drone sensors (`MPU6050`, `BMI270`, `BMP280`, `QMC5883L`, `SSD1306`) + UART baud/protocol detector |
+| **Settings** (`app_settings.c`) | OLED Contrast (`0..255`), Display Flip 180 (`OFF`/`ON`), Buzzer Mute (`OFF`/`ON`), Auto-Dim (`OFF`/`30s`/`60s`/`120s`), and modal Reset to Defaults |
 
 ## Repository Layout
 
 - `hardware/pinmap.json` + `tools/gen_hw.py` — Single-source hardware pinmap generator producing `firmware/include/pinmap.h`, `wokwi/diagram.json`, `wokwi/libraries.txt`, `wokwi/sketch.ino`, and `docs/wiring_guide.md`.
-- `firmware/` — PlatformIO project (`seeed_xiao_esp32s3` & `esp32c3_wokwi`), strict C99 HAL (`src/hal/hal.h`), real ESP32 Arduino HAL (`src/hal/hal_esp32.cpp`), 5x7 OLED graphics/menu (`src/ui/`), and all 5 bench apps (`src/apps/`).
-- `sim/` — Virtual drone backend (`mock_drone.c`), pure Win32 GDI 60 FPS simulator (`win32_sim.c`), and automated headless verification suite (`headless_test.c`).
+- `firmware/` — PlatformIO project (`seeed_xiao_esp32s3` & `esp32c3_wokwi`), strict C99 HAL (`src/hal/hal.h`), real ESP32 Arduino HAL (`src/hal/hal_esp32.cpp`), 5x7 OLED graphics/menu (`src/ui/`), and all 6 bench apps (`src/apps/`).
+- `sim/` — Virtual drone backend (`mock_drone.c`), pure Win32 GDI 60 FPS simulator with live contrast/flip mirroring (`win32_sim.c`), and automated headless verification suite (`headless_test.c`).
 - `wokwi/` — Auto-generated Wokwi diagram, libraries list, and self-contained `sketch.ino`.
 
 ## Quickstart
@@ -30,8 +37,9 @@ Dual-target **Pocket FPV Drone Field Bench Multitool** featuring a 100% portable
 ```
 
 Launch `.\build\duke-fpv-sim.exe` for interactive bench simulation:
-- **Navigation:** Arrow `Up` / `Down`, `Enter` (hold 1.5s to arm PWM), `Backspace` / `Esc`, or click the on-screen bezel buttons.
+- **Navigation:** Arrow `Up` / `Down`, `Enter` (hold 1.5s to arm PWM; confirm dialogs), `Backspace` / `Esc` (skip boot splash / exit app / instant PWM disarm), or click the on-screen bezel buttons.
 - **Live Fault/Event Injection:** `1`-`4` switch `1S`/`3S`/`4S`/`6S` LiPo packs, `5` toggles ELRS RSSI fade, `6` toggles continuity short, `R` resets.
+- **Live Hardware Mirroring:** Changing OLED Contrast, Auto-Dim, or Display Flip 180 in **Settings** updates the Win32 simulator display in real time.
 
 ### 2. Instant Wokwi Browser Simulation (Zero Manual Wiring)
 1. Open [wokwi.com](https://wokwi.com/) and create a new **ESP32-C3** Arduino project.

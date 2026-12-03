@@ -40,6 +40,10 @@ uint32_t hal_millis(void);
 /* 128x64 1-bit page-major framebuffer flush (SSD1306 layout) */
 void hal_display_flush(const uint8_t *fb);
 
+/* Display hardware controls (SSD1306 0x81 contrast & 180-deg flip) */
+void hal_display_set_contrast(uint8_t contrast);
+void hal_display_set_flip(bool flipped);
+
 /* 4-button debounced input */
 hal_btn_event_t hal_btn_poll(hal_btn_id_t btn);
 bool hal_btn_is_down(hal_btn_id_t btn);
@@ -48,6 +52,8 @@ uint32_t hal_btn_held_ms(hal_btn_id_t btn);
 /* Piezo buzzer */
 void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms);
 void hal_buzzer_stop(void);
+void hal_buzzer_set_muted(bool muted);
+bool hal_buzzer_is_muted(void);
 
 /* MSP UART TX/RX */
 size_t hal_msp_write(const uint8_t *buf, size_t len);
@@ -72,6 +78,24 @@ void hal_uart_sniff_poll(hal_uart_sniff_t *out);
 /* Persistent pack cycle counter */
 uint32_t hal_nv_get_cycles(void);
 void hal_nv_set_cycles(uint32_t cycles);
+
+/* Hardware self-test bitmask */
+#define HAL_SELFTEST_OLED   (1U << 0)
+#define HAL_SELFTEST_ADC    (1U << 1)
+#define HAL_SELFTEST_UART   (1U << 2)
+#define HAL_SELFTEST_PWM    (1U << 3)
+uint8_t hal_self_test(void);
+
+/* Persistent OS settings */
+typedef struct {
+    uint8_t contrast;     /* 0..255 */
+    uint8_t flip_180;     /* 0=OFF, 1=ON */
+    uint8_t buzzer_mute;  /* 0=OFF, 1=ON */
+    uint8_t auto_dim_idx; /* 0=OFF, 1=30s, 2=60s, 3=120s */
+} hal_settings_t;
+
+bool hal_nv_load_settings(hal_settings_t *out);
+void hal_nv_save_settings(const hal_settings_t *in);
 
 #ifdef __cplusplus
 }

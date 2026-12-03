@@ -18,6 +18,7 @@ $CoreSources = @(
     'firmware\src\apps\app_pwm.c',
     'firmware\src\apps\app_lipo.c',
     'firmware\src\apps\app_sniffer.c',
+    'firmware\src\apps\app_settings.c',
     'sim\mock_drone.c'
 )
 

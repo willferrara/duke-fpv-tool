@@ -12,6 +12,7 @@
 #include "../firmware/src/apps/app_pwm.h"
 #include "../firmware/src/apps/app_lipo.h"
 #include "../firmware/src/apps/app_sniffer.h"
+#include "../firmware/src/apps/app_settings.h"
 #include "mock_drone.h"
 
 /* ==================== Headless Test HAL ==================== */
@@ -20,11 +21,17 @@ static bool s_btn_down[HAL_BTN_COUNT];
 static uint32_t s_btn_start[HAL_BTN_COUNT];
 static hal_btn_event_t s_btn_evt[HAL_BTN_COUNT];
 static uint8_t s_last_fb[HAL_FB_SIZE];
+static uint8_t s_hal_contrast = 200U;
+static bool s_hal_flipped = false;
+static bool s_hal_muted = false;
+static uint32_t s_buzzer_tones = 0;
 static int s_tests_run = 0;
 static int s_tests_failed = 0;
 
 uint32_t hal_millis(void) { return s_now_ms; }
 void hal_display_flush(const uint8_t *fb) { memcpy(s_last_fb, fb, HAL_FB_SIZE); }
+void hal_display_set_contrast(uint8_t contrast) { s_hal_contrast = contrast; }
+void hal_display_set_flip(bool flipped) { s_hal_flipped = flipped; }
 
 hal_btn_event_t hal_btn_poll(hal_btn_id_t btn) {
     hal_btn_event_t ev = s_btn_evt[btn];
@@ -39,9 +46,15 @@ uint32_t hal_btn_held_ms(hal_btn_id_t btn) {
 }
 
 void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms) {
-    (void)freq_hz; (void)duration_ms;
+    (void)duration_ms;
+    if (!s_hal_muted && freq_hz > 0U) {
+        s_buzzer_tones++;
+    }
 }
 void hal_buzzer_stop(void) {}
+void hal_buzzer_set_muted(bool muted) { s_hal_muted = muted; }
+bool hal_buzzer_is_muted(void) { return s_hal_muted; }
+
 size_t hal_msp_write(const uint8_t *buf, size_t len) { return mock_drone_msp_tx(buf, len); }
 size_t hal_msp_read(uint8_t *buf, size_t max_len) { return mock_drone_msp_rx(buf, max_len); }
 size_t hal_crsf_read(uint8_t *buf, size_t max_len) { return mock_drone_crsf_rx(buf, max_len); }
@@ -52,6 +65,13 @@ bool hal_i2c_probe(uint8_t addr) { return mock_drone_i2c_probe(addr); }
 void hal_uart_sniff_poll(hal_uart_sniff_t *out) { mock_drone_uart_sniff(out); }
 uint32_t hal_nv_get_cycles(void) { return mock_drone_get_cycles(); }
 void hal_nv_set_cycles(uint32_t cycles) { mock_drone_set_cycles(cycles); }
+
+uint8_t hal_self_test(void) {
+    return (uint8_t)(HAL_SELFTEST_OLED | HAL_SELFTEST_ADC | HAL_SELFTEST_UART | HAL_SELFTEST_PWM);
+}
+
+bool hal_nv_load_settings(hal_settings_t *out) { return mock_drone_load_settings(out); }
+void hal_nv_save_settings(const hal_settings_t *in) { mock_drone_save_settings(in); }
 
 /* ==================== Test Helpers ==================== */
 #define CHECK(cond, msg) do { \
@@ -133,8 +153,7 @@ static void save_snapshot(const char *name) {
     }
 }
 
-static int count_lit_pixels(void) {
-    const gfx_t *g = os_get_gfx();
+static int count_lit_pixels_gfx(const gfx_t *g) {
     int x, y, lit = 0;
     for (y = 0; y < HAL_DISPLAY_H; y++) {
         for (x = 0; x < HAL_DISPLAY_W; x++) {
@@ -144,7 +163,55 @@ static int count_lit_pixels(void) {
     return lit;
 }
 
+static int count_lit_pixels(void) {
+    return count_lit_pixels_gfx(os_get_gfx());
+}
+
 /* ==================== Unit Tests ==================== */
+static void test_gfx_primitives(void) {
+    gfx_t g;
+    gfx_wave_t wave;
+    int i;
+
+    /* Circle & filled circle */
+    gfx_clear(&g);
+    gfx_circle(&g, 32, 32, 10, true);
+    CHECK(gfx_get_pixel(&g, 42, 32) && gfx_get_pixel(&g, 22, 32) && !gfx_get_pixel(&g, 32, 32),
+          "gfx_circle draws hollow ring");
+
+    gfx_fill_circle(&g, 32, 32, 5, true);
+    CHECK(gfx_get_pixel(&g, 32, 32) && gfx_get_pixel(&g, 35, 32),
+          "gfx_fill_circle fills interior");
+
+    /* Dual-stick box */
+    gfx_clear(&g);
+    gfx_stick_box(&g, 4, 4, 36, 1500, 1500, "T/Y");
+    CHECK(count_lit_pixels_gfx(&g) > 80, "gfx_stick_box renders gimbal & label");
+
+    /* Artificial horizon */
+    gfx_clear(&g);
+    gfx_horizon(&g, 30, 8, 64, 44, 150, -80);
+    CHECK(count_lit_pixels_gfx(&g) > 150, "gfx_horizon renders pitched/rolled horizon");
+
+    /* Rolling ring-buffer waveform (push > GFX_WAVE_CAP to verify wraparound) */
+    gfx_wave_init(&wave);
+    for (i = 0; i < GFX_WAVE_CAP + 25; i++) {
+        gfx_wave_push(&wave, 1000 + (i % 20) * 50);
+    }
+    CHECK(wave.count == GFX_WAVE_CAP, "gfx_wave ring buffer caps at GFX_WAVE_CAP");
+    gfx_clear(&g);
+    gfx_wave_draw(&g, &wave, 2, 12, 124, 40, 1000, 2000, true, "u");
+    CHECK(count_lit_pixels_gfx(&g) > 200, "gfx_wave_draw renders trace & min/max labels");
+
+    /* Modal & Toast primitives */
+    gfx_clear(&g);
+    gfx_draw_modal(&g, "CONFIRM", "Proceed?", true);
+    CHECK(count_lit_pixels_gfx(&g) > 300, "gfx_draw_modal renders dialog box");
+    gfx_clear(&g);
+    gfx_draw_toast(&g, "SAVED");
+    CHECK(count_lit_pixels_gfx(&g) > 150, "gfx_draw_toast renders toast banner");
+}
+
 static void test_msp_protocol(void) {
     uint8_t payload[6] = { 0x10, 0x00, 0xF0, 0xFF, 0x5A, 0x00 };
     uint8_t wire[32];
@@ -243,32 +310,48 @@ static void test_lipo_math(void) {
 static void test_ui_navigation(void) {
     mock_drone_init();
     os_init();
-    step_frames(5, 20);
 
-    CHECK(os_get_active_app() == APP_ID_MENU && count_lit_pixels() > 100, "Main Menu renders");
+    /* 0. Boot splash & self-test + BACK skip */
+    step_frames(18, 50); /* 900ms into boot splash: all 4 self-test items revealed */
+    CHECK(os_is_booting() && count_lit_pixels() > 200, "Boot splash + self-test renders");
+    save_snapshot("00_boot_splash");
+    press_btn(HAL_BTN_BACK); /* Skip splash immediately */
+    CHECK(!os_is_booting() && os_get_active_app() == APP_ID_MENU, "BACK skips boot splash to Main Menu");
     save_snapshot("01_main_menu");
 
-    /* 1. Enter MSP App */
+    /* 1. Enter MSP App: 2D Horizon + PID + Save Modal */
     press_btn(HAL_BTN_ENTER);
-    step_frames(10, 20);
+    step_frames(12, 25);
     CHECK(os_get_active_app() == APP_ID_MSP, "Navigated to MSP app");
-    save_snapshot("02_app_msp_att");
+    save_snapshot("02_app_msp_horizon");
     press_btn(HAL_BTN_DOWN); /* PID view */
     save_snapshot("03_app_msp_pid");
+    press_btn(HAL_BTN_UP);   /* Back to Attitude */
+    press_btn(HAL_BTN_UP);   /* Wrap to Save view */
+    press_btn(HAL_BTN_ENTER); /* Open EEPROM Save modal */
+    CHECK(ui_modal_is_open(), "MSP EEPROM Save opens modal dialog");
+    press_btn(HAL_BTN_DOWN); /* Toggle [NO] -> [YES] */
+    save_snapshot("03b_msp_save_modal");
+    press_btn(HAL_BTN_ENTER); /* Confirm save */
+    step_frames(4, 20);
+    CHECK(!ui_modal_is_open() && mock_drone_get_eeprom_writes() == 1U,
+          "MSP Save modal confirmation writes EEPROM");
     press_btn(HAL_BTN_BACK);
 
-    /* 2. Enter CRSF App */
+    /* 2. Enter CRSF App: Dual-Stick + CH1-8 + Link Stats */
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
     step_frames(10, 25);
     CHECK(os_get_active_app() == APP_ID_CRSF, "Navigated to CRSF app");
-    save_snapshot("04_app_crsf_ch");
+    save_snapshot("04_app_crsf_sticks");
+    press_btn(HAL_BTN_DOWN); /* CH1-8 */
+    save_snapshot("04b_app_crsf_ch");
     press_btn(HAL_BTN_DOWN); /* CH9-16 */
     press_btn(HAL_BTN_DOWN); /* Link Stats */
     save_snapshot("05_app_crsf_stats");
     press_btn(HAL_BTN_BACK);
 
-    /* 3. Enter PWM App + test 1.5s hold-ENTER arming safety gate */
+    /* 3. Enter PWM App + 1.5s hold-ENTER arming gate + scrolling waveform */
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
     CHECK(os_get_active_app() == APP_ID_PWM && !app_pwm_is_armed(), "PWM starts disarmed (safe)");
@@ -277,17 +360,21 @@ static void test_ui_navigation(void) {
     CHECK(app_pwm_is_armed() && mock_drone_get_pwm_enabled(), "PWM arms after 1.5s hold-ENTER");
     press_btn(HAL_BTN_UP);
     press_btn(HAL_BTN_UP);
+    step_frames(8, 35);
     CHECK(app_pwm_get_us() == 1050U, "PWM steps +25us per UP press");
-    save_snapshot("07_app_pwm_armed");
+    save_snapshot("07_app_pwm_wave");
     press_btn(HAL_BTN_BACK);
     CHECK(!app_pwm_is_armed() && !mock_drone_get_pwm_enabled(), "PWM disarms on BACK");
 
-    /* 4. Enter LiPo App */
+    /* 4. Enter LiPo App: Monitor + Voltage Waveform + Continuity Short */
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
-    step_frames(3, 20);
+    step_frames(15, 40);
     CHECK(os_get_active_app() == APP_ID_LIPO, "Navigated to LiPo app");
     save_snapshot("08_app_lipo");
+    press_btn(HAL_BTN_ENTER); /* Waveform scope mode */
+    step_frames(12, 40);
+    save_snapshot("08b_app_lipo_wave");
     press_btn(HAL_BTN_ENTER); /* Continuity mode */
     mock_drone_set_short(true);
     step_frames(3, 20);
@@ -301,16 +388,72 @@ static void test_ui_navigation(void) {
     step_frames(3, 20);
     CHECK(os_get_active_app() == APP_ID_SNIFFER, "Navigated to Sniffer app");
     save_snapshot("10_app_sniffer_i2c");
-    press_btn(HAL_BTN_DOWN); /* scroll / UART view */
+    press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_DOWN);
     save_snapshot("11_app_sniffer_uart");
+    press_btn(HAL_BTN_BACK);
+
+    /* 6. Enter Settings App: Contrast, Flip 180, Buzzer Mute, Auto-Dim, Reset Defaults */
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_ENTER);
+    CHECK(os_get_active_app() == APP_ID_SETTINGS, "Navigated to Settings app");
+
+    /* Adjust contrast down by 30 (200 -> 170) */
+    press_btn(HAL_BTN_ENTER);
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_ENTER);
+    CHECK(app_settings_get_contrast() == 170U && s_hal_contrast == 170U,
+          "Settings contrast updates HAL (0x81) to 170");
+
+    /* Toggle Flip 180 ON */
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_ENTER);
+    CHECK(app_settings_is_flipped() && s_hal_flipped, "Settings Flip 180 toggles ON in HAL");
+
+    /* Toggle Buzzer Mute ON */
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_ENTER);
+    {
+        uint32_t tones_before = s_buzzer_tones;
+        hal_buzzer_tone(2000, 50);
+        CHECK(app_settings_is_muted() && s_hal_muted && s_buzzer_tones == tones_before,
+              "Settings Buzzer Mute silences HAL buzzer");
+    }
+
+    /* Cycle Auto-Dim (default 60s -> 120s -> OFF -> 30s) */
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_ENTER); /* 120s */
+    press_btn(HAL_BTN_ENTER); /* OFF */
+    press_btn(HAL_BTN_ENTER); /* 30s */
+    CHECK(app_settings_get_dim_ms() == 30000U, "Settings Auto-Dim cycles to 30s");
+    save_snapshot("12_app_settings");
+
+    /* Test idle auto-dim trigger after 30s + wake on input */
+    step_frames(1, 31000U);
+    CHECK(os_is_dimmed() && s_hal_contrast < 170U, "Auto-Dim lowers OLED contrast after 30s idle");
+
+    /* Move to Reset Defaults (also wakes display) */
+    press_btn(HAL_BTN_DOWN);
+    CHECK(!os_is_dimmed() && s_hal_contrast == 170U, "Button input wakes OLED from Auto-Dim");
+    press_btn(HAL_BTN_ENTER); /* Open Reset Defaults modal */
+    CHECK(ui_modal_is_open(), "Reset Defaults opens modal confirmation");
+    press_btn(HAL_BTN_DOWN);  /* Select YES */
+    press_btn(HAL_BTN_ENTER); /* Confirm reset */
+    CHECK(app_settings_get_contrast() == SETTINGS_DEFAULT_CONTRAST &&
+          !app_settings_is_flipped() &&
+          !app_settings_is_muted() &&
+          app_settings_get_dim_ms() == 60000U,
+          "Reset Defaults restores all settings & HAL state");
+
     press_btn(HAL_BTN_BACK);
     CHECK(os_get_active_app() == APP_ID_MENU, "Returned cleanly to Main Menu");
 }
 
 int main(void) {
-    printf("=== duke-fpv-tool Headless Verification Suite ===\n");
+    printf("=== duke-fpv-tool Headless Verification Suite v0.2 ===\n");
+    test_gfx_primitives();
     test_msp_protocol();
     test_crsf_protocol();
     test_lipo_math();

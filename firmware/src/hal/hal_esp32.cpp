@@ -29,6 +29,8 @@ static hal_btn_event_t s_btn_evt[HAL_BTN_COUNT];
 static uint16_t s_pwm_freq = 50;
 static bool s_pwm_attached = false;
 static uint32_t s_uart_bytes = 0;
+static bool s_buzzer_muted = false;
+static bool s_oled_ready = false;
 
 void hal_esp32_init(void) {
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
@@ -50,6 +52,7 @@ void hal_esp32_init(void) {
     s_prefs.begin("duke_fpv", false);
 
     if (s_oled.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
+        s_oled_ready = true;
         s_oled.clearDisplay();
         s_oled.display();
     }
@@ -93,6 +96,23 @@ void hal_display_flush(const uint8_t *fb) {
     }
 }
 
+void hal_display_set_contrast(uint8_t contrast) {
+    if (!s_oled_ready) return;
+    s_oled.ssd1306_command(0x81); /* SSD1306_SETCONTRAST */
+    s_oled.ssd1306_command(contrast);
+}
+
+void hal_display_set_flip(bool flipped) {
+    if (!s_oled_ready) return;
+    if (flipped) {
+        s_oled.ssd1306_command(0xA0); /* Segment remap normal (flipped 180) */
+        s_oled.ssd1306_command(0xC0); /* COM scan direction normal (flipped 180) */
+    } else {
+        s_oled.ssd1306_command(0xA1); /* Segment remap 127->0 (default) */
+        s_oled.ssd1306_command(0xC8); /* COM scan direction remapped (default) */
+    }
+}
+
 hal_btn_event_t hal_btn_poll(hal_btn_id_t btn) {
     if (btn < 0 || btn >= HAL_BTN_COUNT) return HAL_EVT_NONE;
     hal_btn_event_t ev = s_btn_evt[btn];
@@ -112,7 +132,7 @@ uint32_t hal_btn_held_ms(hal_btn_id_t btn) {
 }
 
 void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms) {
-    if (freq_hz == 0) {
+    if (s_buzzer_muted || freq_hz == 0) {
         noTone(PIN_BUZZER);
         return;
     }
@@ -121,6 +141,17 @@ void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms) {
 
 void hal_buzzer_stop(void) {
     noTone(PIN_BUZZER);
+}
+
+void hal_buzzer_set_muted(bool muted) {
+    s_buzzer_muted = muted;
+    if (muted) {
+        noTone(PIN_BUZZER);
+    }
+}
+
+bool hal_buzzer_is_muted(void) {
+    return s_buzzer_muted;
 }
 
 size_t hal_msp_write(const uint8_t *buf, size_t len) {
@@ -200,6 +231,40 @@ uint32_t hal_nv_get_cycles(void) {
 
 void hal_nv_set_cycles(uint32_t cycles) {
     s_prefs.putUInt("cycles", cycles);
+}
+
+uint8_t hal_self_test(void) {
+    uint8_t mask = 0U;
+    if (s_oled_ready || hal_i2c_probe(OLED_I2C_ADDR)) {
+        mask |= HAL_SELFTEST_OLED;
+    }
+    if (analogReadMilliVolts(PIN_ADC_VBAT) <= 3400U) {
+        mask |= HAL_SELFTEST_ADC;
+    }
+    mask |= HAL_SELFTEST_UART;
+    mask |= HAL_SELFTEST_PWM;
+    return mask;
+}
+
+bool hal_nv_load_settings(hal_settings_t *out) {
+    if (!out) return false;
+    if (s_prefs.getUChar("cfg_v", 0U) != 2U) {
+        return false;
+    }
+    out->contrast     = s_prefs.getUChar("cfg_ctr", 200U);
+    out->flip_180     = s_prefs.getUChar("cfg_flp", 0U);
+    out->buzzer_mute  = s_prefs.getUChar("cfg_mut", 0U);
+    out->auto_dim_idx = s_prefs.getUChar("cfg_dim", 2U);
+    return true;
+}
+
+void hal_nv_save_settings(const hal_settings_t *in) {
+    if (!in) return;
+    s_prefs.putUChar("cfg_v",   2U);
+    s_prefs.putUChar("cfg_ctr", in->contrast);
+    s_prefs.putUChar("cfg_flp", in->flip_180);
+    s_prefs.putUChar("cfg_mut", in->buzzer_mute);
+    s_prefs.putUChar("cfg_dim", in->auto_dim_idx);
 }
 
 } /* extern "C" */

@@ -13,6 +13,14 @@ typedef struct {
     uint8_t fb[HAL_FB_SIZE];
 } gfx_t;
 
+#define GFX_WAVE_CAP 96
+
+typedef struct {
+    int32_t samples[GFX_WAVE_CAP];
+    uint16_t head;
+    uint16_t count;
+} gfx_wave_t;
+
 void gfx_clear(gfx_t *g);
 void gfx_set_pixel(gfx_t *g, int x, int y, bool on);
 bool gfx_get_pixel(const gfx_t *g, int x, int y);
@@ -21,8 +29,22 @@ void gfx_vline(gfx_t *g, int x, int y, int h, bool on);
 void gfx_line(gfx_t *g, int x0, int y0, int x1, int y1, bool on);
 void gfx_rect(gfx_t *g, int x, int y, int w, int h, bool on);
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on);
+void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on);
+void gfx_fill_circle(gfx_t *g, int cx, int cy, int r, bool on);
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct);
 void gfx_bar_graph(gfx_t *g, int x, int y, int w, int h, int val, int min_v, int max_v);
+
+/* Commercial FPV UI primitives */
+void gfx_stick_box(gfx_t *g, int x, int y, int size, int ch_x_us, int ch_y_us, const char *label);
+void gfx_horizon(gfx_t *g, int x, int y, int w, int h, int16_t roll_ddeg, int16_t pitch_ddeg);
+
+void gfx_wave_init(gfx_wave_t *w);
+void gfx_wave_push(gfx_wave_t *w, int32_t val);
+void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
+                   int32_t min_v, int32_t max_v, bool auto_scale, const char *unit);
+
+void gfx_draw_modal(gfx_t *g, const char *title, const char *msg, bool yes_selected);
+void gfx_draw_toast(gfx_t *g, const char *msg);
 
 void gfx_draw_char(gfx_t *g, int x, int y, char c, bool fg, bool bg_fill);
 void gfx_draw_str(gfx_t *g, int x, int y, const char *s);

@@ -108,7 +108,7 @@ void crsf_pack_channels(const uint16_t ch_us[16], uint8_t payload[22]) {
 static crsf_parser_t s_crsf;
 static uint16_t s_ch[16];
 static crsf_link_stats_t s_link;
-static int s_page; /* 0: CH1-8, 1: CH9-16, 2: LINK STATS */
+static int s_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
 static uint32_t s_pkts;
 
 static uint16_t rf_mode_to_hz(uint8_t mode) {
@@ -163,9 +163,9 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     }
 
     if (down == HAL_EVT_PRESS) {
-        s_page = (s_page + 1) % 3;
+        s_page = (s_page + 1) % 4;
     } else if (up == HAL_EVT_PRESS) {
-        s_page = (s_page + 2) % 3;
+        s_page = (s_page + 3) % 4;
     }
 }
 
@@ -173,8 +173,23 @@ void app_crsf_render(gfx_t *g, uint32_t now_ms) {
     int i;
     (void)now_ms;
 
-    if (s_page == 0 || s_page == 1) {
-        int base = s_page * 8;
+    if (s_page == 0) {
+        /* Dual-stick Mode 2 visualization + live RF telemetry */
+        gfx_stick_box(g, 2, 12, 36, (int)s_ch[3], (int)s_ch[2], "T/Y");
+        gfx_stick_box(g, 42, 12, 36, (int)s_ch[0], (int)s_ch[1], "R/P");
+
+        gfx_printf(g, 82, 12, "LQ:%3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar(g, 82, 21, 44, 6, (int)s_link.lq_pct);
+        gfx_printf(g, 82, 30, "%4ddB", (int)s_link.rssi_dbm);
+        gfx_printf(g, 82, 39, "SN:%+3d", (int)s_link.snr_db);
+        gfx_printf(g, 82, 48, "%3u Hz", (unsigned)s_link.pkt_rate_hz);
+        if (s_link.lq_pct < 70U) {
+            gfx_draw_str_inv(g, 82, 56, " LOW LQ");
+        } else {
+            gfx_draw_str(g, 84, 56, "DN:CH1");
+        }
+    } else if (s_page == 1 || s_page == 2) {
+        int base = (s_page - 1) * 8;
         gfx_printf(g, 2, 12, "ELRS CH%d-%d LQ:%u%%", base + 1, base + 8, (unsigned)s_link.lq_pct);
         for (i = 0; i < 8; i++) {
             int col = (i < 4) ? 0 : 1;
@@ -185,11 +200,27 @@ void app_crsf_render(gfx_t *g, uint32_t now_ms) {
             gfx_bar_graph(g, x + 14, y, 46, 7, (int)s_ch[base + i], 1000, 2000);
         }
     } else {
-        gfx_draw_str(g, 2, 12, "ELRS LINK STATS");
-        gfx_printf(g, 2, 23, "LQ  : %3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 66, 23, 58, 7, (int)s_link.lq_pct);
-        gfx_printf(g, 2, 34, "RSSI: %4d dBm", (int)s_link.rssi_dbm);
-        gfx_printf(g, 2, 44, "SNR : %+3d dB  %uHz", (int)s_link.snr_db, (unsigned)s_link.pkt_rate_hz);
-        gfx_printf(g, 2, 54, "PKTS: %lu", (unsigned long)s_pkts);
+        int rssi_pct = ((int)s_link.rssi_dbm + 120) * 100 / 90;
+        int snr_pct = ((int)s_link.snr_db + 10) * 100 / 25;
+        if (rssi_pct < 0) rssi_pct = 0;
+        if (rssi_pct > 100) rssi_pct = 100;
+        if (snr_pct < 0) snr_pct = 0;
+        if (snr_pct > 100) snr_pct = 100;
+
+        if (s_link.lq_pct < 70U) {
+            gfx_draw_str_inv(g, 2, 11, " ELRS LINK FAULT! ");
+        } else {
+            gfx_printf(g, 2, 11, "ELRS LINK  %uHz", (unsigned)s_link.pkt_rate_hz);
+        }
+        gfx_printf(g, 2, 22, "LQ  %3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar(g, 56, 22, 70, 7, (int)s_link.lq_pct);
+
+        gfx_printf(g, 2, 33, "RS %4d", (int)s_link.rssi_dbm);
+        gfx_progress_bar(g, 56, 33, 70, 7, rssi_pct);
+
+        gfx_printf(g, 2, 44, "SN %+3ddB", (int)s_link.snr_db);
+        gfx_progress_bar(g, 56, 44, 70, 7, snr_pct);
+
+        gfx_printf(g, 2, 55, "PKTS:%lu  DN:STK", (unsigned long)s_pkts);
     }
 }

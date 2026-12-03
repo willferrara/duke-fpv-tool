@@ -14,6 +14,8 @@ static uint16_t s_freq_hz;
 static pwm_mode_t s_mode;
 static int s_sweep_dir;
 static uint32_t s_last_sweep_ms;
+static uint32_t s_last_wave_ms;
+static gfx_wave_t s_pwm_wave;
 
 void app_pwm_init(void) {
     s_armed = false;
@@ -23,12 +25,17 @@ void app_pwm_init(void) {
     s_mode = PWM_MODE_MANUAL;
     s_sweep_dir = 10;
     s_last_sweep_ms = 0;
+    s_last_wave_ms = 0;
+    gfx_wave_init(&s_pwm_wave);
 }
 
 void app_pwm_enter(void) {
     s_armed = false;
     s_arm_latched = false;
     s_pulse_us = 1000U;
+    s_last_wave_ms = 0;
+    gfx_wave_init(&s_pwm_wave);
+    gfx_wave_push(&s_pwm_wave, 1000);
     hal_pwm_set_us(1000U, s_freq_hz, false);
 }
 
@@ -63,7 +70,7 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
             s_arm_latched = true;
             s_pulse_us = (s_mode == PWM_MODE_CENTER) ? 1500U : 1000U;
             hal_buzzer_tone(2400, 120);
-            ui_toast_show("PWM ARMED!", 1000);
+            ui_toast_show("ARMED", 1000);
         } else if (up == HAL_EVT_PRESS) {
             s_freq_hz = (s_freq_hz == 50U) ? 300U : 50U;
         } else if (down == HAL_EVT_PRESS) {
@@ -117,11 +124,16 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         s_pulse_us = 1500U;
     }
 
+    if ((now_ms - s_last_wave_ms) >= 30U || s_last_wave_ms == 0U) {
+        s_last_wave_ms = now_ms;
+        gfx_wave_push(&s_pwm_wave, (int32_t)s_pulse_us);
+    }
+
     hal_pwm_set_us(s_pulse_us, s_freq_hz, true);
 }
 
 void app_pwm_render(gfx_t *g, uint32_t now_ms) {
-    static const char *kModeStr[3] = {"MANUAL", "SWEEP ", "CENTER"};
+    static const char *kModeStr[3] = {"MAN", "SWP", "CTR"};
     (void)now_ms;
 
     if (!s_armed) {
@@ -129,14 +141,14 @@ void app_pwm_render(gfx_t *g, uint32_t now_ms) {
         int pct = (int)((held * 100U) / PWM_ARM_HOLD_MS);
         if (pct > 100) pct = 100;
 
-        gfx_printf(g, 2, 12, "PWM TEST [SAFE] %uHz", (unsigned)s_freq_hz);
-        gfx_printf(g, 2, 23, "MODE: %s  PROPS OFF!", kModeStr[s_mode]);
+        gfx_printf(g, 2, 12, "PWM [SAFE]  %3uHz", (unsigned)s_freq_hz);
+        gfx_printf(g, 2, 23, "MODE:%s  PROPS OFF!", kModeStr[s_mode]);
         gfx_draw_str(g, 2, 35, "HOLD ENTER 1.5s TO ARM");
         gfx_progress_bar(g, 2, 46, 124, 10, pct);
     } else {
-        gfx_printf_inv(g, 2, 12, " ARMED! %s %uHz ", kModeStr[s_mode], (unsigned)s_freq_hz);
-        gfx_printf(g, 2, 24, "PULSE: %4u us", (unsigned)s_pulse_us);
-        gfx_bar_graph(g, 2, 36, 124, 12, (int)s_pulse_us, 1000, 2000);
-        gfx_draw_str(g, 2, 53, "UP/DN:STEP ENT:MD BK:OFF");
+        gfx_printf_inv(g, 2, 11, " ARMED %s %3uHz %4u ",
+                       kModeStr[s_mode], (unsigned)s_freq_hz, (unsigned)s_pulse_us);
+        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, 1000, 2000, false, "u");
+        gfx_draw_str(g, 2, 56, "UP/DN:US ENT:MD BK:OFF");
     }
 }

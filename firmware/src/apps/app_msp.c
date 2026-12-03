@@ -127,6 +127,22 @@ static void msp_send_req(uint8_t cmd, const uint8_t *payload, uint8_t size) {
     }
 }
 
+static void on_msp_save_confirm(bool confirmed) {
+    if (confirmed) {
+        msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
+        hal_buzzer_tone(2000, 80);
+        ui_toast_show("SAVED", 1200);
+    }
+}
+
+static void on_msp_reboot_confirm(bool confirmed) {
+    if (confirmed) {
+        msp_send_req(MSP_CMD_REBOOT, NULL, 0);
+        hal_buzzer_tone(1200, 120);
+        ui_toast_show("FC REBOOTING", 1200);
+    }
+}
+
 void app_msp_init(void) {
     msp_parser_init(&s_parser);
     s_view = MSP_VIEW_ATTITUDE;
@@ -255,15 +271,11 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         } else if (up == HAL_EVT_PRESS) {
             if (s_cursor > 0) s_cursor--;
             else { s_view = MSP_VIEW_VTX; s_cursor = 2; }
-        } else if (enter == HAL_EVT_HOLD || enter == HAL_EVT_PRESS) {
+        } else if (enter == HAL_EVT_PRESS) {
             if (s_cursor == 0) {
-                msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
-                hal_buzzer_tone(2000, 80);
-                ui_toast_show("EEPROM SAVED", 1200);
+                ui_modal_open("EEPROM SAVE", "Write FC config?", on_msp_save_confirm);
             } else {
-                msp_send_req(MSP_CMD_REBOOT, NULL, 0);
-                hal_buzzer_tone(1200, 120);
-                ui_toast_show("FC REBOOTING", 1200);
+                ui_modal_open("FC REBOOT", "Reboot flightctl?", on_msp_reboot_confirm);
             }
         }
     }
@@ -275,25 +287,15 @@ void app_msp_render(gfx_t *g, uint32_t now_ms) {
     (void)now_ms;
 
     if (s_view == MSP_VIEW_ATTITUDE) {
-        int cx = 96, cy = 35;
-        int dy = (int)(s_pitch_ddeg / 25);
-        int tilt = (int)(s_roll_ddeg / 30);
-        if (dy > 14) dy = 14;
-        if (dy < -14) dy = -14;
-        if (tilt > 14) tilt = 14;
-        if (tilt < -14) tilt = -14;
+        gfx_draw_str(g, 2, 12, "MSP ATT");
+        gfx_printf(g, 2, 22, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
+        gfx_printf(g, 2, 32, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
+        gfx_printf(g, 2, 42, "Y:%4d", s_yaw_deg);
+        gfx_printf(g, 2, 54, "RX:%lu", (unsigned long)s_rx_frames);
 
-        gfx_draw_str(g, 2, 12, "MSP GYRO / ATT");
-        gfx_printf(g, 2, 23, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
-        gfx_printf(g, 2, 33, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
-        gfx_printf(g, 2, 43, "Y:%4d deg", s_yaw_deg);
-        gfx_printf(g, 2, 54, "RX:%lu  DN>PID", (unsigned long)s_rx_frames);
-
-        /* Mini artificial horizon box */
-        gfx_rect(g, 74, 15, 48, 40, true);
-        gfx_line(g, cx - 18, cy + dy - tilt, cx + 18, cy + dy + tilt, true);
-        gfx_hline(g, cx - 4, cy, 9, true);
-        gfx_vline(g, cx, cy - 2, 5, true);
+        /* Commercial 2D Artificial Horizon with pitch ladder & roll bank */
+        gfx_horizon(g, 66, 12, 60, 42, s_roll_ddeg, s_pitch_ddeg);
+        gfx_draw_str(g, 68, 56, "DN:PID E:S");
     } else if (s_view == MSP_VIEW_PID) {
         static const char *kAxis[3] = {"ROL", "PIT", "YAW"};
         int r;

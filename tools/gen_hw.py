@@ -174,6 +174,7 @@ def gen_wokwi_sketch(cfg: dict) -> str:
         ROOT / "firmware" / "src" / "apps" / "app_pwm.h",
         ROOT / "firmware" / "src" / "apps" / "app_lipo.h",
         ROOT / "firmware" / "src" / "apps" / "app_sniffer.h",
+        ROOT / "firmware" / "src" / "apps" / "app_settings.h",
         ROOT / "firmware" / "src" / "ui" / "menu.h",
         ROOT / "sim" / "mock_drone.h",
         ROOT / "firmware" / "src" / "ui" / "gfx.c",
@@ -182,6 +183,7 @@ def gen_wokwi_sketch(cfg: dict) -> str:
         ROOT / "firmware" / "src" / "apps" / "app_pwm.c",
         ROOT / "firmware" / "src" / "apps" / "app_lipo.c",
         ROOT / "firmware" / "src" / "apps" / "app_sniffer.c",
+        ROOT / "firmware" / "src" / "apps" / "app_settings.c",
         ROOT / "firmware" / "src" / "ui" / "menu.c",
         ROOT / "sim" / "mock_drone.c",
     ]
@@ -246,6 +248,8 @@ static uint32_t g_btn_debounce_ms[HAL_BTN_COUNT];
 static uint32_t g_btn_press_start[HAL_BTN_COUNT];
 static bool     g_btn_hold_fired[HAL_BTN_COUNT];
 static hal_btn_event_t g_btn_evt[HAL_BTN_COUNT];
+static bool     g_buzzer_muted = false;
+static bool     g_oled_ready = false;
 
 extern "C" uint32_t hal_millis(void) {
   return (uint32_t)millis();
@@ -256,6 +260,23 @@ extern "C" void hal_display_flush(const uint8_t *fb) {
   if (dst && fb) {
     memcpy(dst, fb, HAL_FB_SIZE);
     g_oled.display();
+  }
+}
+
+extern "C" void hal_display_set_contrast(uint8_t contrast) {
+  if (!g_oled_ready) return;
+  g_oled.ssd1306_command(0x81);
+  g_oled.ssd1306_command(contrast);
+}
+
+extern "C" void hal_display_set_flip(bool flipped) {
+  if (!g_oled_ready) return;
+  if (flipped) {
+    g_oled.ssd1306_command(0xA0);
+    g_oled.ssd1306_command(0xC0);
+  } else {
+    g_oled.ssd1306_command(0xA1);
+    g_oled.ssd1306_command(0xC8);
   }
 }
 
@@ -278,12 +299,21 @@ extern "C" uint32_t hal_btn_held_ms(hal_btn_id_t btn) {
 }
 
 extern "C" void hal_buzzer_tone(uint16_t freq_hz, uint16_t duration_ms) {
-  if (freq_hz == 0) { noTone(PIN_BUZZER); return; }
+  if (g_buzzer_muted || freq_hz == 0) { noTone(PIN_BUZZER); return; }
   tone(PIN_BUZZER, freq_hz, duration_ms);
 }
 
 extern "C" void hal_buzzer_stop(void) {
   noTone(PIN_BUZZER);
+}
+
+extern "C" void hal_buzzer_set_muted(bool muted) {
+  g_buzzer_muted = muted;
+  if (muted) noTone(PIN_BUZZER);
+}
+
+extern "C" bool hal_buzzer_is_muted(void) {
+  return g_buzzer_muted;
 }
 
 extern "C" size_t hal_msp_write(const uint8_t *buf, size_t len) {
@@ -326,6 +356,18 @@ extern "C" void hal_nv_set_cycles(uint32_t cycles) {
   mock_drone_set_cycles(cycles);
 }
 
+extern "C" uint8_t hal_self_test(void) {
+  return (uint8_t)(HAL_SELFTEST_OLED | HAL_SELFTEST_ADC | HAL_SELFTEST_UART | HAL_SELFTEST_PWM);
+}
+
+extern "C" bool hal_nv_load_settings(hal_settings_t *out) {
+  return mock_drone_load_settings(out);
+}
+
+extern "C" void hal_nv_save_settings(const hal_settings_t *in) {
+  mock_drone_save_settings(in);
+}
+
 static void poll_gpio_buttons(uint32_t now) {
   for (int i = 0; i < HAL_BTN_COUNT; i++) {
     bool pressed = (digitalRead(g_btn_pins[i]) == LOW);
@@ -358,6 +400,8 @@ void setup() {
   pinMode(PIN_BUZZER, OUTPUT);
   if (!g_oled.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
     Serial.println("SSD1306 init failed");
+  } else {
+    g_oled_ready = true;
   }
   g_oled.clearDisplay();
   g_oled.display();

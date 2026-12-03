@@ -48,6 +48,9 @@ static bool s_pwm_en;
 static uint32_t s_last_crsf_ms;
 static uint32_t s_uart_bytes;
 static uint32_t s_tick_now;
+static uint32_t s_eeprom_writes;
+static bool s_has_settings;
+static hal_settings_t s_nv_settings;
 
 void mock_drone_init(void) {
     mock_drone_reset();
@@ -75,6 +78,9 @@ void mock_drone_reset(void) {
     s_last_crsf_ms = 0;
     s_uart_bytes = 0;
     s_tick_now = 0;
+    s_eeprom_writes = 0;
+    s_has_settings = false;
+    memset(&s_nv_settings, 0, sizeof(s_nv_settings));
 }
 
 static void fc_handle_msp(const msp_frame_t *req) {
@@ -111,6 +117,9 @@ static void fc_handle_msp(const msp_frame_t *req) {
         s_fc_vtx_pwr  = req->payload[2];
         n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_SET_VTX_CONFIG, NULL, 0U);
     } else if (req->cmd == MSP_CMD_EEPROM_WRITE || req->cmd == MSP_CMD_REBOOT) {
+        if (req->cmd == MSP_CMD_EEPROM_WRITE) {
+            s_eeprom_writes++;
+        }
         n = msp_encode_v1(resp, sizeof(resp), '>', req->cmd, NULL, 0U);
     }
 
@@ -200,7 +209,16 @@ void mock_drone_set_pwm(uint16_t us, uint16_t freq_hz, bool enabled) {
 }
 
 uint32_t mock_drone_get_vbat_mv(void) {
-    return s_vbat_mv;
+    if (s_vbat_mv < 2500U) {
+        return s_vbat_mv;
+    }
+    /* Subtle realistic +/-35mV load ripple for live waveform rendering */
+    {
+        double t = (double)s_tick_now * 0.004;
+        int32_t ripple = (int32_t)(sin(t) * 35.0 + cos(t * 2.3) * 15.0);
+        int32_t v = (int32_t)s_vbat_mv + ripple;
+        return (v > 0) ? (uint32_t)v : 0U;
+    }
 }
 
 uint16_t mock_drone_get_continuity_ohm(void) {
@@ -265,4 +283,20 @@ uint16_t mock_drone_get_pwm_us(void) {
 
 bool mock_drone_get_pwm_enabled(void) {
     return s_pwm_en;
+}
+
+uint32_t mock_drone_get_eeprom_writes(void) {
+    return s_eeprom_writes;
+}
+
+bool mock_drone_load_settings(hal_settings_t *out) {
+    if (!out || !s_has_settings) return false;
+    *out = s_nv_settings;
+    return true;
+}
+
+void mock_drone_save_settings(const hal_settings_t *in) {
+    if (!in) return;
+    s_nv_settings = *in;
+    s_has_settings = true;
 }
