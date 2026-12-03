@@ -5,21 +5,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "../ui/gfx.h"
+#include "../profiles/msp_crsf_defs.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Standard Betaflight / INAV MSP v1 command IDs */
-#define MSP_CMD_REBOOT          68
-#define MSP_CMD_VTX_CONFIG      88
-#define MSP_CMD_SET_VTX_CONFIG  89
-#define MSP_CMD_ATTITUDE        108
-#define MSP_CMD_PID             112
-#define MSP_CMD_SET_PID         202
-#define MSP_CMD_EEPROM_WRITE    250
-
-#define MSP_MAX_PAYLOAD         64
 
 typedef struct {
     uint8_t cmd;

@@ -1,5 +1,6 @@
 #include "app_sniffer.h"
 #include "../ui/menu.h"
+#include "../profiles/i2c_devices.h"
 #include <string.h>
 
 #define SNIFF_MAX_DEVS 16
@@ -11,19 +12,7 @@ static bool s_uart_view;
 static hal_uart_sniff_t s_uart_info;
 
 const char *sniffer_identify_i2c(uint8_t addr) {
-    switch (addr) {
-    case 0x0D: return "QMC5883L Mag";
-    case 0x1E: return "HMC5883L Mag";
-    case 0x3C:
-    case 0x3D: return "SSD1306 OLED";
-    case 0x40: return "INA219 Curr";
-    case 0x50: return "AT24C EEPROM";
-    case 0x68: return "MPU6050 IMU";
-    case 0x69: return "BMI270 IMU";
-    case 0x76:
-    case 0x77: return "BMP280 Baro";
-    default:   return "Unknown I2C";
-    }
+    return i2c_profile_name(addr);
 }
 
 static void run_i2c_scan(void) {

@@ -27,6 +27,8 @@ uint32_t mock_drone_get_cycles(void);
 void mock_drone_set_cycles(uint32_t cycles);
 bool mock_drone_load_settings(hal_settings_t *out);
 void mock_drone_save_settings(const hal_settings_t *in);
+bool mock_drone_prefs_load_u32(const char *key, uint32_t *out_val);
+bool mock_drone_prefs_save_u32(const char *key, uint32_t val);
 
 /* Live event injectors (for Win32 simulator hotkeys & tests) */
 void mock_drone_set_cells(uint8_t cells);
@@ -34,6 +36,8 @@ void mock_drone_set_vbat_mv(uint32_t mv);
 void mock_drone_toggle_short(void);
 void mock_drone_set_short(bool shorted);
 void mock_drone_toggle_rssi_fade(void);
+void mock_drone_set_crsf_enabled(bool enabled);
+void mock_drone_set_msp_enabled(bool enabled);
 uint16_t mock_drone_get_pwm_us(void);
 bool mock_drone_get_pwm_enabled(void);
 uint32_t mock_drone_get_eeprom_writes(void);

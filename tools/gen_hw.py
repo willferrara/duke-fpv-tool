@@ -168,7 +168,10 @@ def gen_wokwi_sketch(cfg: dict) -> str:
 
     bundle_files = [
         ROOT / "firmware" / "src" / "hal" / "hal.h",
+        ROOT / "firmware" / "src" / "profiles" / "i2c_devices.h",
+        ROOT / "firmware" / "src" / "profiles" / "msp_crsf_defs.h",
         ROOT / "firmware" / "src" / "ui" / "gfx.h",
+        ROOT / "firmware" / "src" / "apps" / "app_triage.h",
         ROOT / "firmware" / "src" / "apps" / "app_msp.h",
         ROOT / "firmware" / "src" / "apps" / "app_crsf.h",
         ROOT / "firmware" / "src" / "apps" / "app_pwm.h",
@@ -177,7 +180,10 @@ def gen_wokwi_sketch(cfg: dict) -> str:
         ROOT / "firmware" / "src" / "apps" / "app_settings.h",
         ROOT / "firmware" / "src" / "ui" / "menu.h",
         ROOT / "sim" / "mock_drone.h",
+        ROOT / "firmware" / "src" / "profiles" / "i2c_devices.c",
+        ROOT / "firmware" / "src" / "profiles" / "msp_crsf_defs.c",
         ROOT / "firmware" / "src" / "ui" / "gfx.c",
+        ROOT / "firmware" / "src" / "apps" / "app_triage.c",
         ROOT / "firmware" / "src" / "apps" / "app_msp.c",
         ROOT / "firmware" / "src" / "apps" / "app_crsf.c",
         ROOT / "firmware" / "src" / "apps" / "app_pwm.c",
@@ -366,6 +372,14 @@ extern "C" bool hal_nv_load_settings(hal_settings_t *out) {
 
 extern "C" void hal_nv_save_settings(const hal_settings_t *in) {
   mock_drone_save_settings(in);
+}
+
+extern "C" bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
+  return mock_drone_prefs_load_u32(key, out_val);
+}
+
+extern "C" bool hal_prefs_save_u32(const char *key, uint32_t val) {
+  return mock_drone_prefs_save_u32(key, val);
 }
 
 static void poll_gpio_buttons(uint32_t now) {

@@ -1,3 +1,4 @@
+#if defined(ARDUINO_ARCH_ESP32) || defined(__XTENSA__) || defined(__riscv)
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
@@ -267,4 +268,69 @@ void hal_nv_save_settings(const hal_settings_t *in) {
     s_prefs.putUChar("cfg_dim", in->auto_dim_idx);
 }
 
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
+    if (!key || !out_val) return false;
+    if (!s_prefs.isKey(key)) return false;
+    *out_val = s_prefs.getUInt(key, 0U);
+    return true;
+}
+
+bool hal_prefs_save_u32(const char *key, uint32_t val) {
+    if (!key) return false;
+    return (s_prefs.putUInt(key, val) > 0U);
+}
+
 } /* extern "C" */
+
+#else
+/* Native host fallback when hal_esp32.cpp is compiled outside ESP32 Arduino */
+#include <string.h>
+#include "hal/hal.h"
+
+#define NATIVE_PREFS_CAP 16
+
+typedef struct {
+    char key[16];
+    uint32_t val;
+    bool used;
+} native_pref_entry_t;
+
+static native_pref_entry_t s_native_prefs[NATIVE_PREFS_CAP];
+
+extern "C" {
+
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
+    int i;
+    if (!key || !out_val) return false;
+    for (i = 0; i < NATIVE_PREFS_CAP; i++) {
+        if (s_native_prefs[i].used && strcmp(s_native_prefs[i].key, key) == 0) {
+            *out_val = s_native_prefs[i].val;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool hal_prefs_save_u32(const char *key, uint32_t val) {
+    int i;
+    int free_idx = -1;
+    if (!key) return false;
+    for (i = 0; i < NATIVE_PREFS_CAP; i++) {
+        if (s_native_prefs[i].used && strcmp(s_native_prefs[i].key, key) == 0) {
+            s_native_prefs[i].val = val;
+            return true;
+        }
+        if (!s_native_prefs[i].used && free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx < 0) return false;
+    strncpy(s_native_prefs[free_idx].key, key, sizeof(s_native_prefs[free_idx].key) - 1U);
+    s_native_prefs[free_idx].key[sizeof(s_native_prefs[free_idx].key) - 1U] = '\0';
+    s_native_prefs[free_idx].val = val;
+    s_native_prefs[free_idx].used = true;
+    return true;
+}
+
+} /* extern "C" */
+#endif

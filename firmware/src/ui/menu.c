@@ -1,4 +1,5 @@
 #include "menu.h"
+#include "../apps/app_triage.h"
 #include "../apps/app_msp.h"
 #include "../apps/app_crsf.h"
 #include "../apps/app_pwm.h"
@@ -10,6 +11,7 @@
 #define BOOT_SPLASH_DURATION_MS 1400U
 
 static const char *kAppNames[APP_ID_COUNT] = {
+    "Field Triage",
     "MSP FC Tuner",
     "ELRS CRSF Mon",
     "PWM ESC Test",
@@ -19,7 +21,7 @@ static const char *kAppNames[APP_ID_COUNT] = {
 };
 
 static const char *kAppTags[APP_ID_COUNT] = {
-    "MSP", "CRSF", "PWM", "LIPO", "BUS", "CFG"
+    "TRI", "MSP", "CRSF", "PWM", "LIPO", "BUS", "CFG"
 };
 
 static gfx_t s_gfx;
@@ -108,6 +110,7 @@ void os_init(void) {
     s_is_dimmed = false;
 
     app_settings_init();
+    app_triage_init();
     app_msp_init();
     app_crsf_init();
     app_pwm_init();
@@ -130,7 +133,7 @@ static void render_boot_splash(gfx_t *g, uint32_t now_ms) {
 
     /* Top commercial banner */
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 11, true);
-    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.2");
+    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.3");
 
     /* Stylized quad emblem on left */
     {
@@ -283,6 +286,7 @@ void os_tick(uint32_t now_ms) {
             s_active_app = (app_id_t)s_menu_sel;
             hal_buzzer_tone(2200, 25);
             switch (s_active_app) {
+            case APP_ID_TRIAGE:   app_triage_enter(); break;
             case APP_ID_MSP:      app_msp_enter(); break;
             case APP_ID_CRSF:     app_crsf_enter(); break;
             case APP_ID_PWM:      app_pwm_enter(); break;
@@ -302,6 +306,7 @@ void os_tick(uint32_t now_ms) {
             s_active_app = APP_ID_MENU;
         } else {
             switch (s_active_app) {
+            case APP_ID_TRIAGE:   app_triage_tick(now_ms, up, down, enter, back); break;
             case APP_ID_MSP:      app_msp_tick(now_ms, up, down, enter, back); break;
             case APP_ID_CRSF:     app_crsf_tick(now_ms, up, down, enter, back); break;
             case APP_ID_PWM:      app_pwm_tick(now_ms, up, down, enter, back); break;
@@ -318,6 +323,7 @@ void os_tick(uint32_t now_ms) {
 
     switch (s_active_app) {
     case APP_ID_MENU:     render_main_menu(&s_gfx); break;
+    case APP_ID_TRIAGE:   app_triage_render(&s_gfx, now_ms); break;
     case APP_ID_MSP:      app_msp_render(&s_gfx, now_ms); break;
     case APP_ID_CRSF:     app_crsf_render(&s_gfx, now_ms); break;
     case APP_ID_PWM:      app_pwm_render(&s_gfx, now_ms); break;

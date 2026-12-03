@@ -11,8 +11,11 @@ $BuildDir = Join-Path $Root 'build'
 $FramesDir = Join-Path $BuildDir 'frames'
 
 $CoreSources = @(
+    'firmware\src\profiles\i2c_devices.c',
+    'firmware\src\profiles\msp_crsf_defs.c',
     'firmware\src\ui\gfx.c',
     'firmware\src\ui\menu.c',
+    'firmware\src\apps\app_triage.c',
     'firmware\src\apps\app_msp.c',
     'firmware\src\apps\app_crsf.c',
     'firmware\src\apps\app_pwm.c',

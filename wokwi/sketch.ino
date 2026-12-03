@@ -131,11 +131,144 @@ typedef struct {
 bool hal_nv_load_settings(hal_settings_t *out);
 void hal_nv_save_settings(const hal_settings_t *in);
 
+/* Generic key-value persistence (ESP32 NVS Preferences on hardware, mock on sim) */
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val);
+bool hal_prefs_save_u32(const char *key, uint32_t val);
+
 #ifdef __cplusplus
 }
 #endif
 
 #endif /* DUKE_FPV_HAL_H */
+
+
+/* ==================== firmware/src/profiles/i2c_devices.h ==================== */
+#ifndef DUKE_FPV_PROFILES_I2C_DEVICES_H
+#define DUKE_FPV_PROFILES_I2C_DEVICES_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct {
+    uint8_t addr;
+    const char *chip;
+    const char *category;
+    const char *display_name;
+} i2c_device_entry_t;
+
+/* Lookup a known FPV/UAV I2C device by 7-bit address (returns NULL if unknown) */
+const i2c_device_entry_t *i2c_profile_lookup(uint8_t addr);
+
+/* Returns display name (e.g. "MPU6050 IMU") or "Unknown I2C" for unknown addresses */
+const char *i2c_profile_name(uint8_t addr);
+
+/* Formats "0x68 MPU6050 IMU" or "0x42 Unknown (0x42)" into out buffer */
+size_t i2c_profile_format(uint8_t addr, char *out, size_t out_cap);
+
+/* Table introspection for contributors and automated tests */
+size_t i2c_profile_count(void);
+const i2c_device_entry_t *i2c_profile_get(size_t index);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DUKE_FPV_PROFILES_I2C_DEVICES_H */
+
+
+/* ==================== firmware/src/profiles/msp_crsf_defs.h ==================== */
+#ifndef DUKE_FPV_PROFILES_MSP_CRSF_DEFS_H
+#define DUKE_FPV_PROFILES_MSP_CRSF_DEFS_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ==================== MSP v1 / v2 Command IDs ==================== */
+#define MSP_V1_SYNC_0               '$'
+#define MSP_V1_SYNC_1               'M'
+#define MSP_V2_SYNC_1               'X'
+
+/* Standard Betaflight / INAV MSP v1 command IDs */
+#define MSP_CMD_API_VERSION         1U
+#define MSP_CMD_FC_VARIANT          2U
+#define MSP_CMD_FC_VERSION          3U
+#define MSP_CMD_REBOOT              68U
+#define MSP_CMD_VTX_CONFIG          88U
+#define MSP_CMD_SET_VTX_CONFIG      89U
+#define MSP_CMD_STATUS              101U
+#define MSP_CMD_ATTITUDE            108U
+#define MSP_CMD_ANALOG              110U
+#define MSP_CMD_PID                 112U
+#define MSP_CMD_SET_PID             202U
+#define MSP_CMD_EEPROM_WRITE        250U
+
+/* Standard MSP v2 extended command IDs */
+#define MSP2_COMMON_SERIAL_CONFIG   0x1009U
+#define MSP2_SENSOR_RANGEFINDER     0x1F01U
+#define MSP2_INAV_STATUS            0x2000U
+#define MSP2_BETAFLIGHT_BIND        0x3000U
+
+#define MSP_MAX_PAYLOAD             64U
+
+/* ==================== ExpressLRS / CRSF Constants ==================== */
+#define CRSF_SYNC_BYTE              0xC8U
+#define CRSF_ADDR_FC                0xC8U
+#define CRSF_ADDR_HANDSET           0xEAU
+#define CRSF_ADDR_TX                0xEEU
+
+#define CRSF_FRAMETYPE_GPS          0x02U
+#define CRSF_FRAMETYPE_BATTERY      0x08U
+#define CRSF_FRAMETYPE_LINK_STATS   0x14U
+#define CRSF_FRAMETYPE_RC_CHANNELS  0x16U
+#define CRSF_FRAMETYPE_ATTITUDE     0x1EU
+#define CRSF_FRAMETYPE_FLIGHT_MODE  0x21U
+#define CRSF_FRAMETYPE_DEVICE_PING  0x28U
+
+#define CRSF_MAX_FRAME_LEN          64U
+
+/* ==================== VTX Band & Power Helpers ==================== */
+#define VTX_BAND_COUNT              5U
+#define VTX_CHANNEL_COUNT           8U
+#define VTX_POWER_COUNT             5U
+
+const char *vtx_band_label(uint8_t band_1based);
+const char *vtx_band_name(uint8_t band_1based);
+const char *vtx_power_label(uint8_t pwr_1based);
+uint16_t vtx_band_freq_mhz(uint8_t band_1based, uint8_t ch_1based);
+
+/* ==================== Protocol Label & Rate Helpers ==================== */
+const char *msp_cmd_name(uint16_t cmd_id);
+const char *crsf_frametype_name(uint8_t frame_type);
+uint16_t crsf_rf_mode_hz(uint8_t rf_mode);
+
+/* ==================== FPV Rate / PID Profile Presets ==================== */
+typedef struct {
+    const char *name;
+    uint16_t max_deg_s;
+    uint8_t rc_rate;
+    uint8_t super_rate;
+    uint8_t expo;
+    uint8_t pid_p;
+    uint8_t pid_i;
+    uint8_t pid_d;
+} fpv_rate_preset_t;
+
+size_t fpv_rate_preset_count(void);
+const fpv_rate_preset_t *fpv_rate_preset_get(size_t index);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DUKE_FPV_PROFILES_MSP_CRSF_DEFS_H */
 
 
 /* ==================== firmware/src/ui/gfx.h ==================== */
@@ -199,6 +332,75 @@ void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...);
 #endif /* DUKE_FPV_GFX_H */
 
 
+/* ==================== firmware/src/apps/app_triage.h ==================== */
+#ifndef DUKE_FPV_APP_TRIAGE_H
+#define DUKE_FPV_APP_TRIAGE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    TRIAGE_PASS = 0,
+    TRIAGE_WARN = 1,
+    TRIAGE_FAIL = 2
+} triage_status_t;
+
+typedef struct {
+    /* BAT subsystem */
+    triage_status_t bat_status;
+    uint32_t pack_mv;
+    uint32_t cell_mv;
+    uint8_t cells;
+    uint16_t cont_ohm;
+    bool bat_short;
+    char bat_label[8]; /* "OK", "LOW", "STOR", "SHORT", "NO-BAT", "OVER" */
+
+    /* CRS subsystem */
+    triage_status_t crs_status;
+    uint8_t lq_pct;
+    int8_t rssi_dbm;
+    uint32_t crsf_frames;
+    char crs_label[8]; /* "OK", "WEAK", "NO-RX" */
+
+    /* MSP subsystem */
+    triage_status_t msp_status;
+    uint32_t msp_frames;
+    uint8_t vtx_band;
+    uint8_t vtx_ch;
+    uint8_t vtx_pwr;
+    bool has_vtx;
+
+    /* BUS subsystem */
+    triage_status_t bus_status;
+    uint8_t i2c_count;
+    bool uart_active;
+
+    /* Overall status & actionable fault hint */
+    triage_status_t overall;
+    char hint[24];
+} triage_report_t;
+
+void app_triage_init(void);
+void app_triage_enter(void);
+void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
+                     hal_btn_event_t enter, hal_btn_event_t back);
+void app_triage_render(gfx_t *g, uint32_t now_ms);
+
+/* Inspectable helpers for automated verification */
+void app_triage_rescan(uint32_t now_ms);
+const triage_report_t *app_triage_get_report(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* DUKE_FPV_APP_TRIAGE_H */
+
+
 /* ==================== firmware/src/apps/app_msp.h ==================== */
 #ifndef DUKE_FPV_APP_MSP_H
 #define DUKE_FPV_APP_MSP_H
@@ -210,17 +412,6 @@ void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...);
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Standard Betaflight / INAV MSP v1 command IDs */
-#define MSP_CMD_REBOOT          68
-#define MSP_CMD_VTX_CONFIG      88
-#define MSP_CMD_SET_VTX_CONFIG  89
-#define MSP_CMD_ATTITUDE        108
-#define MSP_CMD_PID             112
-#define MSP_CMD_SET_PID         202
-#define MSP_CMD_EEPROM_WRITE    250
-
-#define MSP_MAX_PAYLOAD         64
 
 typedef struct {
     uint8_t cmd;
@@ -270,11 +461,6 @@ void app_msp_render(gfx_t *g, uint32_t now_ms);
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define CRSF_SYNC_BYTE              0xC8
-#define CRSF_FRAMETYPE_LINK_STATS   0x14
-#define CRSF_FRAMETYPE_RC_CHANNELS  0x16
-#define CRSF_MAX_FRAME_LEN          64
 
 typedef struct {
     uint8_t type;
@@ -329,7 +515,12 @@ void app_crsf_render(gfx_t *g, uint32_t now_ms);
 extern "C" {
 #endif
 
-#define PWM_ARM_HOLD_MS 1500U
+#define PWM_MIN_US          900U
+#define PWM_MAX_US          2100U
+#define PWM_SAFE_US         1000U
+#define PWM_CENTER_US       1500U
+#define PWM_ARM_HOLD_MS     1500U
+#define PWM_DISARM_HOLD_MS  600U
 
 void app_pwm_init(void);
 void app_pwm_enter(void);
@@ -338,7 +529,10 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                   hal_btn_event_t enter, hal_btn_event_t back);
 void app_pwm_render(gfx_t *g, uint32_t now_ms);
 
-/* Inspectable for unit tests */
+/* Hardened safety guardrails & inspectable helpers for unit tests */
+uint16_t app_pwm_clamp_us(int32_t us);
+void app_pwm_set_target_us(int32_t us);
+void app_pwm_disarm(void);
 bool app_pwm_is_armed(void);
 uint16_t app_pwm_get_us(void);
 
@@ -456,13 +650,14 @@ extern "C" {
 
 typedef enum {
     APP_ID_MENU = -1,
-    APP_ID_MSP = 0,
-    APP_ID_CRSF = 1,
-    APP_ID_PWM = 2,
-    APP_ID_LIPO = 3,
-    APP_ID_SNIFFER = 4,
-    APP_ID_SETTINGS = 5,
-    APP_ID_COUNT = 6
+    APP_ID_TRIAGE = 0,
+    APP_ID_MSP = 1,
+    APP_ID_CRSF = 2,
+    APP_ID_PWM = 3,
+    APP_ID_LIPO = 4,
+    APP_ID_SNIFFER = 5,
+    APP_ID_SETTINGS = 6,
+    APP_ID_COUNT = 7
 } app_id_t;
 
 typedef void (*ui_modal_cb_t)(bool confirmed);
@@ -513,6 +708,8 @@ uint32_t mock_drone_get_cycles(void);
 void mock_drone_set_cycles(uint32_t cycles);
 bool mock_drone_load_settings(hal_settings_t *out);
 void mock_drone_save_settings(const hal_settings_t *in);
+bool mock_drone_prefs_load_u32(const char *key, uint32_t *out_val);
+bool mock_drone_prefs_save_u32(const char *key, uint32_t val);
 
 /* Live event injectors (for Win32 simulator hotkeys & tests) */
 void mock_drone_set_cells(uint8_t cells);
@@ -520,6 +717,8 @@ void mock_drone_set_vbat_mv(uint32_t mv);
 void mock_drone_toggle_short(void);
 void mock_drone_set_short(bool shorted);
 void mock_drone_toggle_rssi_fade(void);
+void mock_drone_set_crsf_enabled(bool enabled);
+void mock_drone_set_msp_enabled(bool enabled);
 uint16_t mock_drone_get_pwm_us(void);
 bool mock_drone_get_pwm_enabled(void);
 uint32_t mock_drone_get_eeprom_writes(void);
@@ -529,6 +728,201 @@ uint32_t mock_drone_get_eeprom_writes(void);
 #endif
 
 #endif /* DUKE_FPV_MOCK_DRONE_H */
+
+
+/* ==================== firmware/src/profiles/i2c_devices.c ==================== */
+#include <stdio.h>
+
+/*
+ * Modular FPV / UAV I2C Device Profile Table.
+ * Contributors: add new 7-bit I2C addresses below to support additional
+ * IMUs, barometers, magnetometers, power monitors, or OLED controllers.
+ */
+static const i2c_device_entry_t kI2cDevices[] = {
+    { 0x0DU, "QMC5883L", "Mag",    "QMC5883L Mag" },
+    { 0x1EU, "HMC5883L", "Mag",    "HMC5883L Mag" },
+    { 0x3CU, "SSD1306",  "OLED",   "SSD1306 OLED" },
+    { 0x3DU, "SSD1306",  "OLED",   "SSD1306 OLED" },
+    { 0x40U, "INA219",   "Curr",   "INA219 Curr"  },
+    { 0x50U, "AT24C",    "EEPROM", "AT24C EEPROM" },
+    { 0x68U, "MPU6050",  "IMU",    "MPU6050 IMU"  },
+    { 0x69U, "BMI270",   "IMU",    "BMI270 IMU"   },
+    { 0x76U, "BMP280",   "Baro",   "BMP280 Baro"  },
+    { 0x77U, "DPS310",   "Baro",   "DPS310 Baro"  }
+};
+
+#define I2C_DEVICE_COUNT (sizeof(kI2cDevices) / sizeof(kI2cDevices[0]))
+
+const i2c_device_entry_t *i2c_profile_lookup(uint8_t addr) {
+    size_t i;
+    for (i = 0U; i < I2C_DEVICE_COUNT; i++) {
+        if (kI2cDevices[i].addr == addr) {
+            return &kI2cDevices[i];
+        }
+    }
+    return NULL;
+}
+
+const char *i2c_profile_name(uint8_t addr) {
+    const i2c_device_entry_t *entry = i2c_profile_lookup(addr);
+    return entry ? entry->display_name : "Unknown I2C";
+}
+
+size_t i2c_profile_format(uint8_t addr, char *out, size_t out_cap) {
+    const i2c_device_entry_t *entry;
+    int written;
+    if (!out || out_cap == 0U) {
+        return 0U;
+    }
+    entry = i2c_profile_lookup(addr);
+    if (entry != NULL) {
+        written = snprintf(out, out_cap, "0x%02X %s",
+                           (unsigned)addr, entry->display_name);
+    } else {
+        written = snprintf(out, out_cap, "0x%02X Unknown (0x%02X)",
+                           (unsigned)addr, (unsigned)addr);
+    }
+    if (written < 0) {
+        out[0] = '\0';
+        return 0U;
+    }
+    if ((size_t)written >= out_cap) {
+        return out_cap - 1U;
+    }
+    return (size_t)written;
+}
+
+size_t i2c_profile_count(void) {
+    return I2C_DEVICE_COUNT;
+}
+
+const i2c_device_entry_t *i2c_profile_get(size_t index) {
+    if (index >= I2C_DEVICE_COUNT) {
+        return NULL;
+    }
+    return &kI2cDevices[index];
+}
+
+
+/* ==================== firmware/src/profiles/msp_crsf_defs.c ==================== */
+
+static const char *kVtxBandShort[VTX_BAND_COUNT] = { "A", "B", "E", "F", "R" };
+
+static const char *kVtxBandFull[VTX_BAND_COUNT] = {
+    "Boscam A",
+    "Boscam B",
+    "Boscam E",
+    "FatShark",
+    "Raceband"
+};
+
+static const char *kVtxPowerLabels[VTX_POWER_COUNT] = {
+    "25mW",
+    "100mW",
+    "200mW",
+    "400mW",
+    "800mW"
+};
+
+static const uint16_t kVtxFreqTable[VTX_BAND_COUNT][VTX_CHANNEL_COUNT] = {
+    { 5865U, 5845U, 5825U, 5805U, 5785U, 5765U, 5745U, 5725U }, /* A */
+    { 5733U, 5752U, 5771U, 5790U, 5809U, 5828U, 5847U, 5866U }, /* B */
+    { 5705U, 5685U, 5665U, 5645U, 5885U, 5905U, 5925U, 5945U }, /* E */
+    { 5740U, 5760U, 5780U, 5800U, 5820U, 5840U, 5860U, 5880U }, /* F */
+    { 5658U, 5695U, 5732U, 5769U, 5806U, 5843U, 5880U, 5917U }  /* R */
+};
+
+static const uint16_t kCrsfRfRates[8] = {
+    4U, 50U, 150U, 250U, 500U, 1000U, 333U, 100U
+};
+
+static const fpv_rate_preset_t kRatePresets[] = {
+    { "Cinewhoop", 380U,  85U, 55U, 25U, 42U, 85U, 28U },
+    { "Freestyle", 670U, 100U, 70U, 15U, 45U, 80U, 30U },
+    { "Race",      530U, 110U, 60U,  5U, 50U, 75U, 34U },
+    { "LongRange", 420U,  90U, 58U, 20U, 40U, 88U, 26U }
+};
+
+#define RATE_PRESET_COUNT (sizeof(kRatePresets) / sizeof(kRatePresets[0]))
+
+const char *vtx_band_label(uint8_t band_1based) {
+    if (band_1based < 1U || band_1based > VTX_BAND_COUNT) {
+        return "?";
+    }
+    return kVtxBandShort[band_1based - 1U];
+}
+
+const char *vtx_band_name(uint8_t band_1based) {
+    if (band_1based < 1U || band_1based > VTX_BAND_COUNT) {
+        return "Unknown";
+    }
+    return kVtxBandFull[band_1based - 1U];
+}
+
+const char *vtx_power_label(uint8_t pwr_1based) {
+    if (pwr_1based < 1U || pwr_1based > VTX_POWER_COUNT) {
+        return "UNK";
+    }
+    return kVtxPowerLabels[pwr_1based - 1U];
+}
+
+uint16_t vtx_band_freq_mhz(uint8_t band_1based, uint8_t ch_1based) {
+    if (band_1based < 1U || band_1based > VTX_BAND_COUNT ||
+        ch_1based < 1U || ch_1based > VTX_CHANNEL_COUNT) {
+        return 0U;
+    }
+    return kVtxFreqTable[band_1based - 1U][ch_1based - 1U];
+}
+
+const char *msp_cmd_name(uint16_t cmd_id) {
+    switch (cmd_id) {
+    case MSP_CMD_API_VERSION:       return "API_VERSION";
+    case MSP_CMD_FC_VARIANT:        return "FC_VARIANT";
+    case MSP_CMD_FC_VERSION:        return "FC_VERSION";
+    case MSP_CMD_REBOOT:            return "REBOOT";
+    case MSP_CMD_VTX_CONFIG:        return "VTX_CONFIG";
+    case MSP_CMD_SET_VTX_CONFIG:    return "SET_VTX_CONFIG";
+    case MSP_CMD_STATUS:            return "STATUS";
+    case MSP_CMD_ATTITUDE:          return "ATTITUDE";
+    case MSP_CMD_ANALOG:            return "ANALOG";
+    case MSP_CMD_PID:               return "PID";
+    case MSP_CMD_SET_PID:           return "SET_PID";
+    case MSP_CMD_EEPROM_WRITE:      return "EEPROM_WRITE";
+    case MSP2_COMMON_SERIAL_CONFIG: return "MSP2_SERIAL_CFG";
+    case MSP2_SENSOR_RANGEFINDER:   return "MSP2_RANGEFINDER";
+    case MSP2_INAV_STATUS:          return "MSP2_INAV_STATUS";
+    case MSP2_BETAFLIGHT_BIND:      return "MSP2_BF_BIND";
+    default:                        return "MSP_UNKNOWN";
+    }
+}
+
+const char *crsf_frametype_name(uint8_t frame_type) {
+    switch (frame_type) {
+    case CRSF_FRAMETYPE_GPS:         return "GPS";
+    case CRSF_FRAMETYPE_BATTERY:     return "BATTERY";
+    case CRSF_FRAMETYPE_LINK_STATS:  return "LINK_STATS";
+    case CRSF_FRAMETYPE_RC_CHANNELS: return "RC_CHANNELS";
+    case CRSF_FRAMETYPE_ATTITUDE:    return "ATTITUDE";
+    case CRSF_FRAMETYPE_FLIGHT_MODE: return "FLIGHT_MODE";
+    case CRSF_FRAMETYPE_DEVICE_PING: return "DEVICE_PING";
+    default:                         return "CRSF_UNKNOWN";
+    }
+}
+
+uint16_t crsf_rf_mode_hz(uint8_t rf_mode) {
+    return (rf_mode < 8U) ? kCrsfRfRates[rf_mode] : 250U;
+}
+
+size_t fpv_rate_preset_count(void) {
+    return RATE_PRESET_COUNT;
+}
+
+const fpv_rate_preset_t *fpv_rate_preset_get(size_t index) {
+    if (index >= RATE_PRESET_COUNT) {
+        return NULL;
+    }
+    return &kRatePresets[index];
+}
 
 
 /* ==================== firmware/src/ui/gfx.c ==================== */
@@ -1104,6 +1498,320 @@ void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     gfx_draw_str_inv(g, x, y, buf);
+}
+
+
+/* ==================== firmware/src/apps/app_triage.c ==================== */
+#include <string.h>
+#include <stdio.h>
+
+#define TRIAGE_SHORT_OHM_THRESH   50U
+#define TRIAGE_CELL_LOW_MV        3500U
+#define TRIAGE_CELL_STOR_MAX_MV   3830U
+#define TRIAGE_CELL_OVER_MV       4250U
+#define TRIAGE_CRSF_STALE_MS      1500U
+#define TRIAGE_MSP_STALE_MS       1800U
+#define TRIAGE_MSP_POLL_MS        300U
+
+static triage_report_t s_rep;
+static msp_parser_t s_msp_parser;
+static crsf_parser_t s_crsf_parser;
+static uint32_t s_last_msp_poll_ms;
+static uint32_t s_last_msp_rx_ms;
+static uint32_t s_last_crsf_rx_ms;
+static uint8_t s_i2c_found;
+
+static void copy_str_safe(char *dst, size_t cap, const char *src) {
+    size_t n;
+    if (!dst || cap == 0U) return;
+    if (!src) {
+        dst[0] = '\0';
+        return;
+    }
+    n = strlen(src);
+    if (n >= cap) n = cap - 1U;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static const char *status_tag(triage_status_t st) {
+    switch (st) {
+    case TRIAGE_PASS: return "OK";
+    case TRIAGE_WARN: return "WN";
+    case TRIAGE_FAIL: return "FL";
+    default:          return "??";
+    }
+}
+
+static void send_msp_probe(uint8_t cmd) {
+    uint8_t wire[12];
+    size_t n = msp_encode_v1(wire, sizeof(wire), '<', cmd, NULL, 0U);
+    if (n > 0U) {
+        hal_msp_write(wire, n);
+    }
+}
+
+static void scan_i2c_bus(void) {
+    uint8_t addr;
+    uint8_t count = 0U;
+    for (addr = 0x08U; addr <= 0x77U; addr++) {
+        if (hal_i2c_probe(addr)) {
+            count++;
+        }
+    }
+    s_i2c_found = count;
+}
+
+static void poll_streams(uint32_t now_ms) {
+    uint8_t buf[64];
+    size_t n, i;
+    msp_frame_t mf;
+    crsf_frame_t cf;
+
+    /* Periodic MSP probe */
+    if (s_last_msp_poll_ms == 0U || (now_ms - s_last_msp_poll_ms) >= TRIAGE_MSP_POLL_MS) {
+        s_last_msp_poll_ms = now_ms;
+        send_msp_probe((uint8_t)MSP_CMD_VTX_CONFIG);
+        send_msp_probe((uint8_t)MSP_CMD_ATTITUDE);
+    }
+
+    /* Drain MSP responses */
+    n = hal_msp_read(buf, sizeof(buf));
+    for (i = 0U; i < n; i++) {
+        if (msp_parse_byte(&s_msp_parser, buf[i], &mf)) {
+            s_rep.msp_frames++;
+            s_last_msp_rx_ms = now_ms;
+            if (mf.cmd == (uint8_t)MSP_CMD_VTX_CONFIG && mf.size >= 4U) {
+                s_rep.vtx_band = mf.payload[1];
+                s_rep.vtx_ch   = mf.payload[2];
+                s_rep.vtx_pwr  = mf.payload[3];
+                s_rep.has_vtx  = true;
+            }
+        }
+    }
+
+    /* Drain CRSF frames */
+    n = hal_crsf_read(buf, sizeof(buf));
+    for (i = 0U; i < n; i++) {
+        if (crsf_parse_byte(&s_crsf_parser, buf[i], &cf)) {
+            s_rep.crsf_frames++;
+            s_last_crsf_rx_ms = now_ms;
+            if (cf.type == (uint8_t)CRSF_FRAMETYPE_LINK_STATS && cf.payload_len >= 10U) {
+                s_rep.rssi_dbm = (int8_t)(-(int)cf.payload[0]);
+                s_rep.lq_pct   = cf.payload[2];
+            }
+        }
+    }
+}
+
+static void evaluate_subsystems(uint32_t now_ms) {
+    hal_uart_sniff_t uart;
+    const char *hint = "ALL 4 SYSTEMS GO!";
+    triage_status_t worst = TRIAGE_PASS;
+
+    /* 1. BAT: Voltage, per-cell status, and continuity/short flag */
+    s_rep.pack_mv = hal_adc_read_mv();
+    s_rep.cont_ohm = hal_continuity_read_ohm();
+    s_rep.bat_short = (s_rep.cont_ohm < TRIAGE_SHORT_OHM_THRESH);
+    s_rep.cells = lipo_detect_cells(s_rep.pack_mv);
+    s_rep.cell_mv = lipo_cell_mv(s_rep.pack_mv, s_rep.cells);
+
+    if (s_rep.bat_short) {
+        s_rep.bat_status = TRIAGE_FAIL;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "SHORT");
+    } else if (s_rep.cells == 0U) {
+        s_rep.bat_status = TRIAGE_WARN;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+    } else if (s_rep.cell_mv < TRIAGE_CELL_LOW_MV) {
+        s_rep.bat_status = TRIAGE_FAIL;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "LOW");
+    } else if (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) {
+        s_rep.bat_status = TRIAGE_FAIL;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OVER");
+    } else if (s_rep.cell_mv <= TRIAGE_CELL_STOR_MAX_MV) {
+        s_rep.bat_status = TRIAGE_WARN;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "STOR");
+    } else {
+        s_rep.bat_status = TRIAGE_PASS;
+        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OK");
+    }
+
+    /* 2. CRS: LQ%, RSSI, and frame activity */
+    if (s_rep.crsf_frames == 0U || (now_ms - s_last_crsf_rx_ms) > TRIAGE_CRSF_STALE_MS) {
+        s_rep.crs_status = TRIAGE_FAIL;
+        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+    } else if (s_rep.lq_pct < 75U || s_rep.rssi_dbm < -90) {
+        s_rep.crs_status = TRIAGE_WARN;
+        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "WEAK");
+    } else {
+        s_rep.crs_status = TRIAGE_PASS;
+        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "OK");
+    }
+
+    /* 3. MSP: FC/VTX link status */
+    if (s_rep.msp_frames == 0U || (now_ms - s_last_msp_rx_ms) > TRIAGE_MSP_STALE_MS) {
+        s_rep.msp_status = TRIAGE_FAIL;
+    } else {
+        s_rep.msp_status = TRIAGE_PASS;
+    }
+
+    /* 4. BUS: I2C & UART stream summary */
+    memset(&uart, 0, sizeof(uart));
+    hal_uart_sniff_poll(&uart);
+    s_rep.i2c_count = s_i2c_found;
+    s_rep.uart_active = uart.detected;
+
+    if (s_rep.bat_short || s_rep.i2c_count > 32U) {
+        s_rep.bus_status = TRIAGE_FAIL;
+    } else if (s_rep.i2c_count > 0U && s_rep.uart_active) {
+        s_rep.bus_status = TRIAGE_PASS;
+    } else if (s_rep.i2c_count > 0U || s_rep.uart_active) {
+        s_rep.bus_status = TRIAGE_WARN;
+    } else {
+        s_rep.bus_status = TRIAGE_FAIL;
+    }
+
+    /* Prioritize actionable fault hint (most critical safety fault first) */
+    if (s_rep.bat_short) {
+        hint = "SHORT! UNPLUG BATT";
+    } else if (s_rep.bat_status == TRIAGE_FAIL) {
+        hint = (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) ? "OVERVOLT! CHECK VDIV" : "LOW CELL! DO NOT FLY";
+    } else if (s_rep.crs_status == TRIAGE_FAIL) {
+        hint = "NO-RX! CHECK ELRS";
+    } else if (s_rep.msp_status == TRIAGE_FAIL) {
+        hint = "NO-FC! CHECK MSP TX";
+    } else if (s_rep.bus_status == TRIAGE_FAIL) {
+        hint = "BUS SILENT OR SHORT";
+    } else if (s_rep.crs_status == TRIAGE_WARN) {
+        hint = "WEAK RF! CHECK ANT";
+    } else if (s_rep.bat_status == TRIAGE_WARN) {
+        hint = (s_rep.cells == 0U) ? "PLUG 1S-6S PACK IN" : "STOR PACK - CHARGE";
+    } else if (s_rep.bus_status == TRIAGE_WARN) {
+        hint = "PARTIAL BUS SIGNAL";
+    }
+
+    if (s_rep.bat_status > worst) worst = s_rep.bat_status;
+    if (s_rep.crs_status > worst) worst = s_rep.crs_status;
+    if (s_rep.msp_status > worst) worst = s_rep.msp_status;
+    if (s_rep.bus_status > worst) worst = s_rep.bus_status;
+
+    s_rep.overall = worst;
+    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), hint);
+}
+
+void app_triage_init(void) {
+    memset(&s_rep, 0, sizeof(s_rep));
+    msp_parser_init(&s_msp_parser);
+    crsf_parser_init(&s_crsf_parser);
+    s_last_msp_poll_ms = 0U;
+    s_last_msp_rx_ms = 0U;
+    s_last_crsf_rx_ms = 0U;
+    s_i2c_found = 0U;
+    copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+    copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), "SCANNING...");
+}
+
+void app_triage_rescan(uint32_t now_ms) {
+    memset(&s_rep, 0, sizeof(s_rep));
+    msp_parser_init(&s_msp_parser);
+    crsf_parser_init(&s_crsf_parser);
+    s_last_msp_poll_ms = 0U;
+    s_last_msp_rx_ms = 0U;
+    s_last_crsf_rx_ms = 0U;
+    scan_i2c_bus();
+    poll_streams(now_ms);
+    evaluate_subsystems(now_ms);
+}
+
+void app_triage_enter(void) {
+    app_triage_rescan(hal_millis());
+}
+
+void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
+                     hal_btn_event_t enter, hal_btn_event_t back) {
+    (void)up;
+    (void)down;
+    (void)back;
+
+    if (enter == HAL_EVT_PRESS) {
+        app_triage_rescan(now_ms);
+        hal_buzzer_tone(2100, 20);
+        ui_toast_show("TRIAGE SCAN", 700);
+        return;
+    }
+
+    poll_streams(now_ms);
+    evaluate_subsystems(now_ms);
+}
+
+void app_triage_render(gfx_t *g, uint32_t now_ms) {
+    (void)now_ms;
+
+    /* Row 1: BAT */
+    if (s_rep.bat_short) {
+        gfx_printf(g, 2, 11, "BAT[%s] SHORT %uOhm",
+                   status_tag(s_rep.bat_status), (unsigned)s_rep.cont_ohm);
+    } else if (s_rep.cells > 0U) {
+        gfx_printf(g, 2, 11, "BAT[%s] %uS %lu.%02luV %s",
+                   status_tag(s_rep.bat_status),
+                   (unsigned)s_rep.cells,
+                   (unsigned long)(s_rep.cell_mv / 1000U),
+                   (unsigned long)((s_rep.cell_mv % 1000U) / 10U),
+                   s_rep.bat_label);
+    } else {
+        gfx_printf(g, 2, 11, "BAT[%s] NO PACK", status_tag(s_rep.bat_status));
+    }
+
+    /* Row 2: CRS */
+    if (s_rep.crs_status == TRIAGE_FAIL) {
+        gfx_printf(g, 2, 20, "CRS[%s] NO-RX LINK", status_tag(s_rep.crs_status));
+    } else {
+        gfx_printf(g, 2, 20, "CRS[%s] LQ%3u %ddB",
+                   status_tag(s_rep.crs_status),
+                   (unsigned)s_rep.lq_pct,
+                   (int)s_rep.rssi_dbm);
+    }
+
+    /* Row 3: MSP */
+    if (s_rep.msp_status == TRIAGE_FAIL) {
+        gfx_printf(g, 2, 29, "MSP[%s] NO-FC LINK", status_tag(s_rep.msp_status));
+    } else if (s_rep.has_vtx) {
+        gfx_printf(g, 2, 29, "MSP[%s] %s%u %s",
+                   status_tag(s_rep.msp_status),
+                   vtx_band_label(s_rep.vtx_band),
+                   (unsigned)s_rep.vtx_ch,
+                   vtx_power_label(s_rep.vtx_pwr));
+    } else {
+        gfx_printf(g, 2, 29, "MSP[%s] FC LINK OK", status_tag(s_rep.msp_status));
+    }
+
+    /* Row 4: BUS */
+    if (s_rep.bat_short || s_rep.i2c_count > 32U) {
+        gfx_printf(g, 2, 38, "BUS[%s] BUS SHORT!", status_tag(s_rep.bus_status));
+    } else if (s_rep.bus_status == TRIAGE_FAIL) {
+        gfx_printf(g, 2, 38, "BUS[%s] SILENT BUS", status_tag(s_rep.bus_status));
+    } else {
+        gfx_printf(g, 2, 38, "BUS[%s] %uI2C %s",
+                   status_tag(s_rep.bus_status),
+                   (unsigned)s_rep.i2c_count,
+                   s_rep.uart_active ? "+UART" : "NO-U");
+    }
+
+    /* Actionable fault hint bar */
+    gfx_hline(g, 0, 47, HAL_DISPLAY_W, true);
+    if (s_rep.overall == TRIAGE_FAIL) {
+        gfx_fill_rect(g, 0, 48, HAL_DISPLAY_W, 9, true);
+        gfx_draw_str_inv(g, 2, 49, s_rep.hint);
+    } else {
+        gfx_draw_str(g, 2, 49, s_rep.hint);
+    }
+
+    gfx_draw_str(g, 2, 57, "ENT:RESCAN  BK:MENU");
+}
+
+const triage_report_t *app_triage_get_report(void) {
+    return &s_rep;
 }
 
 
@@ -1695,10 +2403,40 @@ static uint32_t s_last_sweep_ms;
 static uint32_t s_last_wave_ms;
 static gfx_wave_t s_pwm_wave;
 
+uint16_t app_pwm_clamp_us(int32_t us) {
+    if (us < (int32_t)PWM_MIN_US) {
+        return PWM_MIN_US;
+    }
+    if (us > (int32_t)PWM_MAX_US) {
+        return PWM_MAX_US;
+    }
+    return (uint16_t)us;
+}
+
+static void pwm_commit_output(void) {
+    s_pulse_us = app_pwm_clamp_us((int32_t)s_pulse_us);
+    if (!s_armed) {
+        hal_pwm_set_us(PWM_SAFE_US, s_freq_hz, false);
+    } else {
+        hal_pwm_set_us(s_pulse_us, s_freq_hz, true);
+    }
+}
+
+void app_pwm_disarm(void) {
+    s_armed = false;
+    s_pulse_us = PWM_SAFE_US;
+    hal_pwm_set_us(PWM_SAFE_US, s_freq_hz, false);
+}
+
+void app_pwm_set_target_us(int32_t us) {
+    s_pulse_us = app_pwm_clamp_us(us);
+    pwm_commit_output();
+}
+
 void app_pwm_init(void) {
     s_armed = false;
     s_arm_latched = false;
-    s_pulse_us = 1000U;
+    s_pulse_us = PWM_SAFE_US;
     s_freq_hz = 50U;
     s_mode = PWM_MODE_MANUAL;
     s_sweep_dir = 10;
@@ -1710,17 +2448,16 @@ void app_pwm_init(void) {
 void app_pwm_enter(void) {
     s_armed = false;
     s_arm_latched = false;
-    s_pulse_us = 1000U;
+    s_pulse_us = PWM_SAFE_US;
     s_last_wave_ms = 0;
     gfx_wave_init(&s_pwm_wave);
-    gfx_wave_push(&s_pwm_wave, 1000);
-    hal_pwm_set_us(1000U, s_freq_hz, false);
+    gfx_wave_push(&s_pwm_wave, (int32_t)PWM_SAFE_US);
+    hal_pwm_set_us(PWM_SAFE_US, s_freq_hz, false);
 }
 
 void app_pwm_leave(void) {
-    s_armed = false;
     s_arm_latched = false;
-    hal_pwm_set_us(1000U, s_freq_hz, false);
+    app_pwm_disarm();
 }
 
 bool app_pwm_is_armed(void) {
@@ -1735,7 +2472,11 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                   hal_btn_event_t enter, hal_btn_event_t back) {
     uint32_t held = hal_btn_held_ms(HAL_BTN_ENTER);
 
-    (void)back;
+    if (back == HAL_EVT_PRESS) {
+        s_arm_latched = false;
+        app_pwm_disarm();
+        return;
+    }
 
     if (!hal_btn_is_down(HAL_BTN_ENTER)) {
         s_arm_latched = false;
@@ -1746,29 +2487,29 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         if (held >= PWM_ARM_HOLD_MS && !s_arm_latched) {
             s_armed = true;
             s_arm_latched = true;
-            s_pulse_us = (s_mode == PWM_MODE_CENTER) ? 1500U : 1000U;
+            s_pulse_us = (s_mode == PWM_MODE_CENTER) ? PWM_CENTER_US : PWM_SAFE_US;
             hal_buzzer_tone(2400, 120);
             ui_toast_show("ARMED", 1000);
+            pwm_commit_output();
+            return;
         } else if (up == HAL_EVT_PRESS) {
             s_freq_hz = (s_freq_hz == 50U) ? 300U : 50U;
         } else if (down == HAL_EVT_PRESS) {
             s_mode = (pwm_mode_t)((s_mode + 1) % 3);
             if (s_mode == PWM_MODE_CENTER) {
-                s_pulse_us = 1500U;
+                s_pulse_us = PWM_CENTER_US;
             }
         }
-        hal_pwm_set_us(s_pulse_us, s_freq_hz, false);
+        hal_pwm_set_us(PWM_SAFE_US, s_freq_hz, false);
         return;
     }
 
-    /* Armed state */
-    if (held >= 600U && !s_arm_latched) {
-        s_armed = false;
+    /* Armed state: hold-ENTER to toggle back to SAFE/DISARMED */
+    if (held >= PWM_DISARM_HOLD_MS && !s_arm_latched) {
         s_arm_latched = true;
-        s_pulse_us = 1000U;
-        hal_pwm_set_us(1000U, s_freq_hz, false);
+        app_pwm_disarm();
         hal_buzzer_tone(1000, 100);
-        ui_toast_show("DISARMED", 800);
+        ui_toast_show("SAFE/DISARMED", 900);
         return;
     }
 
@@ -1776,30 +2517,28 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         /* Cycle mode: MANUAL -> SWEEP -> CENTER (instant 1500us lock) */
         s_mode = (pwm_mode_t)((s_mode + 1) % 3);
         if (s_mode == PWM_MODE_CENTER) {
-            s_pulse_us = 1500U;
+            s_pulse_us = PWM_CENTER_US;
             ui_toast_show("CENTER 1500us", 700);
         }
     }
 
     if (s_mode == PWM_MODE_MANUAL) {
         if (up == HAL_EVT_PRESS) {
-            if (s_pulse_us + 25U <= 2000U) s_pulse_us = (uint16_t)(s_pulse_us + 25U);
-            else s_pulse_us = 2000U;
+            s_pulse_us = app_pwm_clamp_us((int32_t)s_pulse_us + 25);
         }
         if (down == HAL_EVT_PRESS) {
-            if (s_pulse_us >= 1025U) s_pulse_us = (uint16_t)(s_pulse_us - 25U);
-            else s_pulse_us = 1000U;
+            s_pulse_us = app_pwm_clamp_us((int32_t)s_pulse_us - 25);
         }
     } else if (s_mode == PWM_MODE_SWEEP) {
         if ((now_ms - s_last_sweep_ms) >= 30U) {
-            int next_us = (int)s_pulse_us + s_sweep_dir;
+            int32_t next_us = (int32_t)s_pulse_us + s_sweep_dir;
             s_last_sweep_ms = now_ms;
             if (next_us >= 2000) { next_us = 2000; s_sweep_dir = -10; }
             if (next_us <= 1000) { next_us = 1000; s_sweep_dir = 10; }
-            s_pulse_us = (uint16_t)next_us;
+            s_pulse_us = app_pwm_clamp_us(next_us);
         }
     } else {
-        s_pulse_us = 1500U;
+        s_pulse_us = PWM_CENTER_US;
     }
 
     if ((now_ms - s_last_wave_ms) >= 30U || s_last_wave_ms == 0U) {
@@ -1807,7 +2546,7 @@ void app_pwm_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         gfx_wave_push(&s_pwm_wave, (int32_t)s_pulse_us);
     }
 
-    hal_pwm_set_us(s_pulse_us, s_freq_hz, true);
+    pwm_commit_output();
 }
 
 void app_pwm_render(gfx_t *g, uint32_t now_ms) {
@@ -1819,15 +2558,15 @@ void app_pwm_render(gfx_t *g, uint32_t now_ms) {
         int pct = (int)((held * 100U) / PWM_ARM_HOLD_MS);
         if (pct > 100) pct = 100;
 
-        gfx_printf(g, 2, 12, "PWM [SAFE]  %3uHz", (unsigned)s_freq_hz);
-        gfx_printf(g, 2, 23, "MODE:%s  PROPS OFF!", kModeStr[s_mode]);
+        gfx_printf(g, 2, 12, "SAFE/DISARMED %3uHz", (unsigned)s_freq_hz);
+        gfx_printf(g, 2, 23, "MODE:%s CLAMP 900-2100", kModeStr[s_mode]);
         gfx_draw_str(g, 2, 35, "HOLD ENTER 1.5s TO ARM");
         gfx_progress_bar(g, 2, 46, 124, 10, pct);
     } else {
         gfx_printf_inv(g, 2, 11, " ARMED %s %3uHz %4u ",
                        kModeStr[s_mode], (unsigned)s_freq_hz, (unsigned)s_pulse_us);
-        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, 1000, 2000, false, "u");
-        gfx_draw_str(g, 2, 56, "UP/DN:US ENT:MD BK:OFF");
+        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, (int32_t)PWM_MIN_US, (int32_t)PWM_MAX_US, false, "u");
+        gfx_draw_str(g, 2, 56, "UP/DN:US HLD:SAFE BK");
     }
 }
 
@@ -2028,19 +2767,7 @@ static bool s_uart_view;
 static hal_uart_sniff_t s_uart_info;
 
 const char *sniffer_identify_i2c(uint8_t addr) {
-    switch (addr) {
-    case 0x0D: return "QMC5883L Mag";
-    case 0x1E: return "HMC5883L Mag";
-    case 0x3C:
-    case 0x3D: return "SSD1306 OLED";
-    case 0x40: return "INA219 Curr";
-    case 0x50: return "AT24C EEPROM";
-    case 0x68: return "MPU6050 IMU";
-    case 0x69: return "BMI270 IMU";
-    case 0x76:
-    case 0x77: return "BMP280 Baro";
-    default:   return "Unknown I2C";
-    }
+    return i2c_profile_name(addr);
 }
 
 static void run_i2c_scan(void) {
@@ -2160,7 +2887,14 @@ static void settings_apply_hal(void) {
     hal_buzzer_set_muted(s_cfg.buzzer_mute != 0U);
 }
 
+#define SETTINGS_PREFS_VERSION 3U
+
 static void settings_save(void) {
+    hal_prefs_save_u32("cfg_v",   SETTINGS_PREFS_VERSION);
+    hal_prefs_save_u32("cfg_ctr", (uint32_t)s_cfg.contrast);
+    hal_prefs_save_u32("cfg_flp", (uint32_t)s_cfg.flip_180);
+    hal_prefs_save_u32("cfg_mut", (uint32_t)s_cfg.buzzer_mute);
+    hal_prefs_save_u32("cfg_dim", (uint32_t)s_cfg.auto_dim_idx);
     hal_nv_save_settings(&s_cfg);
 }
 
@@ -2183,11 +2917,20 @@ void app_settings_reset_defaults(void) {
 
 void app_settings_init(void) {
     hal_settings_t loaded;
+    uint32_t ver = 0U;
+    uint32_t val = 0U;
     s_cursor = 0;
     s_scroll = 0;
     s_editing_contrast = false;
 
-    if (hal_nv_load_settings(&loaded)) {
+    if (hal_prefs_load_u32("cfg_v", &ver) && ver == SETTINGS_PREFS_VERSION) {
+        s_cfg.contrast = hal_prefs_load_u32("cfg_ctr", &val)
+                             ? (uint8_t)(val & 0xFFU) : SETTINGS_DEFAULT_CONTRAST;
+        s_cfg.flip_180 = (hal_prefs_load_u32("cfg_flp", &val) && val != 0U) ? 1U : 0U;
+        s_cfg.buzzer_mute = (hal_prefs_load_u32("cfg_mut", &val) && val != 0U) ? 1U : 0U;
+        s_cfg.auto_dim_idx = (hal_prefs_load_u32("cfg_dim", &val) && val <= 3U)
+                                 ? (uint8_t)val : SETTINGS_DEFAULT_DIM_IDX;
+    } else if (hal_nv_load_settings(&loaded)) {
         s_cfg = loaded;
         if (s_cfg.auto_dim_idx > 3U) {
             s_cfg.auto_dim_idx = SETTINGS_DEFAULT_DIM_IDX;
@@ -2371,6 +3114,7 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
 #define BOOT_SPLASH_DURATION_MS 1400U
 
 static const char *kAppNames[APP_ID_COUNT] = {
+    "Field Triage",
     "MSP FC Tuner",
     "ELRS CRSF Mon",
     "PWM ESC Test",
@@ -2380,7 +3124,7 @@ static const char *kAppNames[APP_ID_COUNT] = {
 };
 
 static const char *kAppTags[APP_ID_COUNT] = {
-    "MSP", "CRSF", "PWM", "LIPO", "BUS", "CFG"
+    "TRI", "MSP", "CRSF", "PWM", "LIPO", "BUS", "CFG"
 };
 
 static gfx_t s_gfx;
@@ -2469,6 +3213,7 @@ void os_init(void) {
     s_is_dimmed = false;
 
     app_settings_init();
+    app_triage_init();
     app_msp_init();
     app_crsf_init();
     app_pwm_init();
@@ -2491,7 +3236,7 @@ static void render_boot_splash(gfx_t *g, uint32_t now_ms) {
 
     /* Top commercial banner */
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 11, true);
-    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.2");
+    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.3");
 
     /* Stylized quad emblem on left */
     {
@@ -2644,6 +3389,7 @@ void os_tick(uint32_t now_ms) {
             s_active_app = (app_id_t)s_menu_sel;
             hal_buzzer_tone(2200, 25);
             switch (s_active_app) {
+            case APP_ID_TRIAGE:   app_triage_enter(); break;
             case APP_ID_MSP:      app_msp_enter(); break;
             case APP_ID_CRSF:     app_crsf_enter(); break;
             case APP_ID_PWM:      app_pwm_enter(); break;
@@ -2663,6 +3409,7 @@ void os_tick(uint32_t now_ms) {
             s_active_app = APP_ID_MENU;
         } else {
             switch (s_active_app) {
+            case APP_ID_TRIAGE:   app_triage_tick(now_ms, up, down, enter, back); break;
             case APP_ID_MSP:      app_msp_tick(now_ms, up, down, enter, back); break;
             case APP_ID_CRSF:     app_crsf_tick(now_ms, up, down, enter, back); break;
             case APP_ID_PWM:      app_pwm_tick(now_ms, up, down, enter, back); break;
@@ -2679,6 +3426,7 @@ void os_tick(uint32_t now_ms) {
 
     switch (s_active_app) {
     case APP_ID_MENU:     render_main_menu(&s_gfx); break;
+    case APP_ID_TRIAGE:   app_triage_render(&s_gfx, now_ms); break;
     case APP_ID_MSP:      app_msp_render(&s_gfx, now_ms); break;
     case APP_ID_CRSF:     app_crsf_render(&s_gfx, now_ms); break;
     case APP_ID_PWM:      app_pwm_render(&s_gfx, now_ms); break;
@@ -2749,8 +3497,19 @@ static uint32_t s_last_crsf_ms;
 static uint32_t s_uart_bytes;
 static uint32_t s_tick_now;
 static uint32_t s_eeprom_writes;
+#define MOCK_PREFS_CAP 16
+
+typedef struct {
+    char key[16];
+    uint32_t val;
+    bool used;
+} mock_pref_entry_t;
+
 static bool s_has_settings;
 static hal_settings_t s_nv_settings;
+static mock_pref_entry_t s_prefs[MOCK_PREFS_CAP];
+static bool s_crsf_enabled;
+static bool s_msp_enabled;
 
 void mock_drone_init(void) {
     mock_drone_reset();
@@ -2781,6 +3540,9 @@ void mock_drone_reset(void) {
     s_eeprom_writes = 0;
     s_has_settings = false;
     memset(&s_nv_settings, 0, sizeof(s_nv_settings));
+    memset(s_prefs, 0, sizeof(s_prefs));
+    s_crsf_enabled = true;
+    s_msp_enabled = true;
 }
 
 static void fc_handle_msp(const msp_frame_t *req) {
@@ -2877,7 +3639,7 @@ static void emit_mock_crsf(uint32_t now_ms) {
 
 void mock_drone_tick(uint32_t now_ms) {
     s_tick_now = now_ms;
-    if ((now_ms - s_last_crsf_ms) >= 40U || s_last_crsf_ms == 0U) {
+    if (s_crsf_enabled && ((now_ms - s_last_crsf_ms) >= 40U || s_last_crsf_ms == 0U)) {
         s_last_crsf_ms = now_ms;
         emit_mock_crsf(now_ms);
     }
@@ -2886,6 +3648,9 @@ void mock_drone_tick(uint32_t now_ms) {
 size_t mock_drone_msp_tx(const uint8_t *buf, size_t len) {
     size_t i;
     msp_frame_t frame;
+    if (!s_msp_enabled) {
+        return len;
+    }
     for (i = 0; i < len; i++) {
         if (msp_parse_byte(&s_fc_msp_parser, buf[i], &frame)) {
             fc_handle_msp(&frame);
@@ -2999,6 +3764,53 @@ void mock_drone_save_settings(const hal_settings_t *in) {
     if (!in) return;
     s_nv_settings = *in;
     s_has_settings = true;
+}
+
+bool mock_drone_prefs_load_u32(const char *key, uint32_t *out_val) {
+    int i;
+    if (!key || !out_val) return false;
+    for (i = 0; i < MOCK_PREFS_CAP; i++) {
+        if (s_prefs[i].used && strcmp(s_prefs[i].key, key) == 0) {
+            *out_val = s_prefs[i].val;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mock_drone_prefs_save_u32(const char *key, uint32_t val) {
+    int i;
+    int free_idx = -1;
+    if (!key) return false;
+    for (i = 0; i < MOCK_PREFS_CAP; i++) {
+        if (s_prefs[i].used && strcmp(s_prefs[i].key, key) == 0) {
+            s_prefs[i].val = val;
+            return true;
+        }
+        if (!s_prefs[i].used && free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx < 0) return false;
+    strncpy(s_prefs[free_idx].key, key, sizeof(s_prefs[free_idx].key) - 1U);
+    s_prefs[free_idx].key[sizeof(s_prefs[free_idx].key) - 1U] = '\0';
+    s_prefs[free_idx].val = val;
+    s_prefs[free_idx].used = true;
+    return true;
+}
+
+void mock_drone_set_crsf_enabled(bool enabled) {
+    s_crsf_enabled = enabled;
+    if (!enabled) {
+        memset(&s_crsf_rx, 0, sizeof(s_crsf_rx));
+    }
+}
+
+void mock_drone_set_msp_enabled(bool enabled) {
+    s_msp_enabled = enabled;
+    if (!enabled) {
+        memset(&s_msp_rx, 0, sizeof(s_msp_rx));
+    }
 }
 
 
@@ -3131,6 +3943,14 @@ extern "C" bool hal_nv_load_settings(hal_settings_t *out) {
 
 extern "C" void hal_nv_save_settings(const hal_settings_t *in) {
   mock_drone_save_settings(in);
+}
+
+extern "C" bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
+  return mock_drone_prefs_load_u32(key, out_val);
+}
+
+extern "C" bool hal_prefs_save_u32(const char *key, uint32_t val) {
+  return mock_drone_prefs_save_u32(key, val);
 }
 
 static void poll_gpio_buttons(uint32_t now) {

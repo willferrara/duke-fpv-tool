@@ -5,15 +5,11 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "../ui/gfx.h"
+#include "../profiles/msp_crsf_defs.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define CRSF_SYNC_BYTE              0xC8
-#define CRSF_FRAMETYPE_LINK_STATS   0x14
-#define CRSF_FRAMETYPE_RC_CHANNELS  0x16
-#define CRSF_MAX_FRAME_LEN          64
 
 typedef struct {
     uint8_t type;

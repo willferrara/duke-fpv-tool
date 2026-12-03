@@ -10,13 +10,14 @@ extern "C" {
 
 typedef enum {
     APP_ID_MENU = -1,
-    APP_ID_MSP = 0,
-    APP_ID_CRSF = 1,
-    APP_ID_PWM = 2,
-    APP_ID_LIPO = 3,
-    APP_ID_SNIFFER = 4,
-    APP_ID_SETTINGS = 5,
-    APP_ID_COUNT = 6
+    APP_ID_TRIAGE = 0,
+    APP_ID_MSP = 1,
+    APP_ID_CRSF = 2,
+    APP_ID_PWM = 3,
+    APP_ID_LIPO = 4,
+    APP_ID_SNIFFER = 5,
+    APP_ID_SETTINGS = 6,
+    APP_ID_COUNT = 7
 } app_id_t;
 
 typedef void (*ui_modal_cb_t)(bool confirmed);

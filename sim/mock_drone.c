@@ -49,8 +49,19 @@ static uint32_t s_last_crsf_ms;
 static uint32_t s_uart_bytes;
 static uint32_t s_tick_now;
 static uint32_t s_eeprom_writes;
+#define MOCK_PREFS_CAP 16
+
+typedef struct {
+    char key[16];
+    uint32_t val;
+    bool used;
+} mock_pref_entry_t;
+
 static bool s_has_settings;
 static hal_settings_t s_nv_settings;
+static mock_pref_entry_t s_prefs[MOCK_PREFS_CAP];
+static bool s_crsf_enabled;
+static bool s_msp_enabled;
 
 void mock_drone_init(void) {
     mock_drone_reset();
@@ -81,6 +92,9 @@ void mock_drone_reset(void) {
     s_eeprom_writes = 0;
     s_has_settings = false;
     memset(&s_nv_settings, 0, sizeof(s_nv_settings));
+    memset(s_prefs, 0, sizeof(s_prefs));
+    s_crsf_enabled = true;
+    s_msp_enabled = true;
 }
 
 static void fc_handle_msp(const msp_frame_t *req) {
@@ -177,7 +191,7 @@ static void emit_mock_crsf(uint32_t now_ms) {
 
 void mock_drone_tick(uint32_t now_ms) {
     s_tick_now = now_ms;
-    if ((now_ms - s_last_crsf_ms) >= 40U || s_last_crsf_ms == 0U) {
+    if (s_crsf_enabled && ((now_ms - s_last_crsf_ms) >= 40U || s_last_crsf_ms == 0U)) {
         s_last_crsf_ms = now_ms;
         emit_mock_crsf(now_ms);
     }
@@ -186,6 +200,9 @@ void mock_drone_tick(uint32_t now_ms) {
 size_t mock_drone_msp_tx(const uint8_t *buf, size_t len) {
     size_t i;
     msp_frame_t frame;
+    if (!s_msp_enabled) {
+        return len;
+    }
     for (i = 0; i < len; i++) {
         if (msp_parse_byte(&s_fc_msp_parser, buf[i], &frame)) {
             fc_handle_msp(&frame);
@@ -299,4 +316,51 @@ void mock_drone_save_settings(const hal_settings_t *in) {
     if (!in) return;
     s_nv_settings = *in;
     s_has_settings = true;
+}
+
+bool mock_drone_prefs_load_u32(const char *key, uint32_t *out_val) {
+    int i;
+    if (!key || !out_val) return false;
+    for (i = 0; i < MOCK_PREFS_CAP; i++) {
+        if (s_prefs[i].used && strcmp(s_prefs[i].key, key) == 0) {
+            *out_val = s_prefs[i].val;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool mock_drone_prefs_save_u32(const char *key, uint32_t val) {
+    int i;
+    int free_idx = -1;
+    if (!key) return false;
+    for (i = 0; i < MOCK_PREFS_CAP; i++) {
+        if (s_prefs[i].used && strcmp(s_prefs[i].key, key) == 0) {
+            s_prefs[i].val = val;
+            return true;
+        }
+        if (!s_prefs[i].used && free_idx < 0) {
+            free_idx = i;
+        }
+    }
+    if (free_idx < 0) return false;
+    strncpy(s_prefs[free_idx].key, key, sizeof(s_prefs[free_idx].key) - 1U);
+    s_prefs[free_idx].key[sizeof(s_prefs[free_idx].key) - 1U] = '\0';
+    s_prefs[free_idx].val = val;
+    s_prefs[free_idx].used = true;
+    return true;
+}
+
+void mock_drone_set_crsf_enabled(bool enabled) {
+    s_crsf_enabled = enabled;
+    if (!enabled) {
+        memset(&s_crsf_rx, 0, sizeof(s_crsf_rx));
+    }
+}
+
+void mock_drone_set_msp_enabled(bool enabled) {
+    s_msp_enabled = enabled;
+    if (!enabled) {
+        memset(&s_msp_rx, 0, sizeof(s_msp_rx));
+    }
 }

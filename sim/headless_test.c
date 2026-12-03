@@ -5,8 +5,11 @@
 #include <stdbool.h>
 
 #include "../firmware/src/hal/hal.h"
+#include "../firmware/src/profiles/i2c_devices.h"
+#include "../firmware/src/profiles/msp_crsf_defs.h"
 #include "../firmware/src/ui/gfx.h"
 #include "../firmware/src/ui/menu.h"
+#include "../firmware/src/apps/app_triage.h"
 #include "../firmware/src/apps/app_msp.h"
 #include "../firmware/src/apps/app_crsf.h"
 #include "../firmware/src/apps/app_pwm.h"
@@ -72,6 +75,8 @@ uint8_t hal_self_test(void) {
 
 bool hal_nv_load_settings(hal_settings_t *out) { return mock_drone_load_settings(out); }
 void hal_nv_save_settings(const hal_settings_t *in) { mock_drone_save_settings(in); }
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val) { return mock_drone_prefs_load_u32(key, out_val); }
+bool hal_prefs_save_u32(const char *key, uint32_t val) { return mock_drone_prefs_save_u32(key, val); }
 
 /* ==================== Test Helpers ==================== */
 #define CHECK(cond, msg) do { \
@@ -302,9 +307,75 @@ static void test_lipo_math(void) {
     CHECK(strcmp(sniffer_identify_i2c(0x68), "MPU6050 IMU") == 0 &&
           strcmp(sniffer_identify_i2c(0x69), "BMI270 IMU") == 0 &&
           strcmp(sniffer_identify_i2c(0x76), "BMP280 Baro") == 0 &&
+          strcmp(sniffer_identify_i2c(0x77), "DPS310 Baro") == 0 &&
           strcmp(sniffer_identify_i2c(0x0D), "QMC5883L Mag") == 0 &&
+          strcmp(sniffer_identify_i2c(0x1E), "HMC5883L Mag") == 0 &&
+          strcmp(sniffer_identify_i2c(0x40), "INA219 Curr") == 0 &&
           strcmp(sniffer_identify_i2c(0x3C), "SSD1306 OLED") == 0,
           "I2C drone chip identification table");
+}
+
+static void test_profiles_and_guardrails(void) {
+    char fmt[32];
+    const i2c_device_entry_t *dev;
+    const fpv_rate_preset_t *preset;
+
+    /* 1. Modular I2C device profiles */
+    dev = i2c_profile_lookup(0x77U);
+    CHECK(dev != NULL && strcmp(dev->chip, "DPS310") == 0,
+          "i2c_profile_lookup resolves 0x77 -> DPS310");
+    CHECK(i2c_profile_lookup(0x42U) == NULL &&
+          strcmp(i2c_profile_name(0x42U), "Unknown I2C") == 0,
+          "i2c_profile_lookup returns NULL & Unknown I2C for unmapped addr");
+    i2c_profile_format(0x42U, fmt, sizeof(fmt));
+    CHECK(strcmp(fmt, "0x42 Unknown (0x42)") == 0,
+          "i2c_profile_format formats unknown address cleanly");
+    CHECK(i2c_profile_count() >= 10U && i2c_profile_get(0U) != NULL,
+          "i2c_profile_count & i2c_profile_get expose profile table");
+
+    /* 2. Modular MSP/CRSF protocol defs & rate presets */
+    {
+        uint16_t msp_att = MSP_CMD_ATTITUDE;
+        uint16_t msp2_bind = MSP2_BETAFLIGHT_BIND;
+        uint8_t crsf_ls = CRSF_FRAMETYPE_LINK_STATS;
+        uint8_t crsf_rc = CRSF_FRAMETYPE_RC_CHANNELS;
+        CHECK(msp_att == 108U && msp2_bind == 0x3000U &&
+              crsf_ls == 0x14U && crsf_rc == 0x16U,
+              "msp_crsf_defs constants match MSP v1/v2 & CRSF specs");
+    }
+    CHECK(strcmp(vtx_band_label(5U), "R") == 0 &&
+          strcmp(vtx_power_label(2U), "100mW") == 0 &&
+          vtx_band_freq_mhz(5U, 1U) == 5658U,
+          "VTX band/power/frequency helpers (R1 5658MHz 100mW)");
+    CHECK(strcmp(msp_cmd_name(MSP_CMD_VTX_CONFIG), "VTX_CONFIG") == 0 &&
+          strcmp(crsf_frametype_name(CRSF_FRAMETYPE_LINK_STATS), "LINK_STATS") == 0 &&
+          crsf_rf_mode_hz(3U) == 250U,
+          "MSP/CRSF name & RF rate lookup helpers");
+    preset = fpv_rate_preset_get(1U);
+    CHECK(fpv_rate_preset_count() >= 4U && preset != NULL &&
+          strcmp(preset->name, "Freestyle") == 0,
+          "FPV rate/PID presets table populated");
+
+    /* 3. Hardened PWM/ESC pulse clamping & disarm guardrails */
+    CHECK(app_pwm_clamp_us(500) == PWM_MIN_US &&
+          app_pwm_clamp_us(900) == 900U &&
+          app_pwm_clamp_us(1500) == 1500U &&
+          app_pwm_clamp_us(2100) == 2100U &&
+          app_pwm_clamp_us(2600) == PWM_MAX_US,
+          "PWM strict pulse clamp enforces 900..2100us bounds");
+
+    mock_drone_init();
+    app_pwm_init();
+    app_pwm_enter();
+    app_pwm_set_target_us(2500);
+    CHECK(app_pwm_get_us() == PWM_MAX_US && !app_pwm_is_armed() && !mock_drone_get_pwm_enabled(),
+          "PWM target clamps to 2100us and stays disabled while disarmed");
+    app_pwm_set_target_us(400);
+    CHECK(app_pwm_get_us() == PWM_MIN_US && !mock_drone_get_pwm_enabled(),
+          "PWM target clamps to 900us and stays disabled while disarmed");
+    app_pwm_disarm();
+    CHECK(!app_pwm_is_armed() && app_pwm_get_us() == PWM_SAFE_US && !mock_drone_get_pwm_enabled(),
+          "app_pwm_disarm forces SAFE/DISARMED 1000us output off");
 }
 
 static void test_ui_navigation(void) {
@@ -319,7 +390,52 @@ static void test_ui_navigation(void) {
     CHECK(!os_is_booting() && os_get_active_app() == APP_ID_MENU, "BACK skips boot splash to Main Menu");
     save_snapshot("01_main_menu");
 
-    /* 1. Enter MSP App: 2D Horizon + PID + Save Modal */
+    /* 0b. Enter Field Triage (Index 0): PASS, LOW-CELL, SHORT, and NO-RX states */
+    press_btn(HAL_BTN_ENTER);
+    step_frames(10, 40);
+    {
+        const triage_report_t *rep = app_triage_get_report();
+        CHECK(os_get_active_app() == APP_ID_TRIAGE, "Navigated to Field Triage app");
+        CHECK(rep->bat_status == TRIAGE_PASS && rep->crs_status == TRIAGE_PASS &&
+              rep->msp_status == TRIAGE_PASS && rep->bus_status == TRIAGE_PASS &&
+              rep->overall == TRIAGE_PASS,
+              "Field Triage PASS state (BAT/CRS/MSP/BUS all OK)");
+        save_snapshot("01b_app_triage_pass");
+
+        /* Low-cell state: 4S @ 3.40V/cell (13600mV) */
+        mock_drone_set_vbat_mv(13600U);
+        step_frames(3, 40);
+        CHECK(rep->bat_status == TRIAGE_FAIL && strcmp(rep->bat_label, "LOW") == 0 &&
+              rep->overall == TRIAGE_FAIL,
+              "Field Triage LOW-CELL fault detected");
+        save_snapshot("01c_app_triage_low");
+
+        /* Continuity short state */
+        mock_drone_set_short(true);
+        step_frames(3, 40);
+        CHECK(rep->bat_status == TRIAGE_FAIL && rep->bat_short &&
+              rep->bus_status == TRIAGE_FAIL && strcmp(rep->bat_label, "SHORT") == 0,
+              "Field Triage SHORT-CIRCUIT fault detected");
+        save_snapshot("01d_app_triage_short");
+
+        /* No-RX state */
+        mock_drone_set_short(false);
+        mock_drone_set_vbat_mv(15400U);
+        mock_drone_set_crsf_enabled(false);
+        press_btn(HAL_BTN_ENTER); /* Rescan clears old CRSF frames */
+        step_frames(4, 40);
+        CHECK(rep->bat_status == TRIAGE_PASS && rep->crs_status == TRIAGE_FAIL &&
+              strcmp(rep->crs_label, "NO-RX") == 0,
+              "Field Triage NO-RX fault detected");
+        save_snapshot("01e_app_triage_norx");
+
+        mock_drone_set_crsf_enabled(true);
+        step_frames(4, 40);
+    }
+    press_btn(HAL_BTN_BACK);
+
+    /* 1. Enter MSP App (Index 1): 2D Horizon + PID + Save Modal */
+    press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
     step_frames(12, 25);
     CHECK(os_get_active_app() == APP_ID_MSP, "Navigated to MSP app");
@@ -363,8 +479,15 @@ static void test_ui_navigation(void) {
     step_frames(8, 35);
     CHECK(app_pwm_get_us() == 1050U, "PWM steps +25us per UP press");
     save_snapshot("07_app_pwm_wave");
+    /* Verify hold-ENTER toggles back to SAFE/DISARMED */
+    hold_btn(HAL_BTN_ENTER, 700U);
+    CHECK(!app_pwm_is_armed() && !mock_drone_get_pwm_enabled() && app_pwm_get_us() == PWM_SAFE_US,
+          "PWM hold-ENTER toggles back to SAFE/DISARMED");
+    /* Re-arm and verify BACK auto-disarms on app exit */
+    hold_btn(HAL_BTN_ENTER, 1600U);
+    CHECK(app_pwm_is_armed() && mock_drone_get_pwm_enabled(), "PWM re-arms after 1.5s hold-ENTER");
     press_btn(HAL_BTN_BACK);
-    CHECK(!app_pwm_is_armed() && !mock_drone_get_pwm_enabled(), "PWM disarms on BACK");
+    CHECK(!app_pwm_is_armed() && !mock_drone_get_pwm_enabled(), "PWM auto-disarms on BACK exit");
 
     /* 4. Enter LiPo App: Monitor + Voltage Waveform + Continuity Short */
     press_btn(HAL_BTN_DOWN);
@@ -430,6 +553,19 @@ static void test_ui_navigation(void) {
     CHECK(app_settings_get_dim_ms() == 30000U, "Settings Auto-Dim cycles to 30s");
     save_snapshot("12_app_settings");
 
+    /* Verify NVS/Preferences persistence across app_settings_init() reload */
+    app_settings_init();
+    CHECK(app_settings_get_contrast() == 170U &&
+          app_settings_is_flipped() &&
+          app_settings_is_muted() &&
+          app_settings_get_dim_ms() == 30000U,
+          "Settings persist via hal_prefs_load_u32/save_u32 across reload");
+
+    /* Restore cursor back to Auto-Dim row (index 3) after init reset */
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_DOWN);
+    press_btn(HAL_BTN_DOWN);
+
     /* Test idle auto-dim trigger after 30s + wake on input */
     step_frames(1, 31000U);
     CHECK(os_is_dimmed() && s_hal_contrast < 170U, "Auto-Dim lowers OLED contrast after 30s idle");
@@ -452,11 +588,12 @@ static void test_ui_navigation(void) {
 }
 
 int main(void) {
-    printf("=== duke-fpv-tool Headless Verification Suite v0.2 ===\n");
+    printf("=== duke-fpv-tool Headless Verification Suite v0.3 ===\n");
     test_gfx_primitives();
     test_msp_protocol();
     test_crsf_protocol();
     test_lipo_math();
+    test_profiles_and_guardrails();
     test_ui_navigation();
     printf("=== SUMMARY: %d passed, %d failed (total %d) ===\n",
            s_tests_run - s_tests_failed, s_tests_failed, s_tests_run);

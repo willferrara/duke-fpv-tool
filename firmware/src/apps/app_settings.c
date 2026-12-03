@@ -25,7 +25,14 @@ static void settings_apply_hal(void) {
     hal_buzzer_set_muted(s_cfg.buzzer_mute != 0U);
 }
 
+#define SETTINGS_PREFS_VERSION 3U
+
 static void settings_save(void) {
+    hal_prefs_save_u32("cfg_v",   SETTINGS_PREFS_VERSION);
+    hal_prefs_save_u32("cfg_ctr", (uint32_t)s_cfg.contrast);
+    hal_prefs_save_u32("cfg_flp", (uint32_t)s_cfg.flip_180);
+    hal_prefs_save_u32("cfg_mut", (uint32_t)s_cfg.buzzer_mute);
+    hal_prefs_save_u32("cfg_dim", (uint32_t)s_cfg.auto_dim_idx);
     hal_nv_save_settings(&s_cfg);
 }
 
@@ -48,11 +55,20 @@ void app_settings_reset_defaults(void) {
 
 void app_settings_init(void) {
     hal_settings_t loaded;
+    uint32_t ver = 0U;
+    uint32_t val = 0U;
     s_cursor = 0;
     s_scroll = 0;
     s_editing_contrast = false;
 
-    if (hal_nv_load_settings(&loaded)) {
+    if (hal_prefs_load_u32("cfg_v", &ver) && ver == SETTINGS_PREFS_VERSION) {
+        s_cfg.contrast = hal_prefs_load_u32("cfg_ctr", &val)
+                             ? (uint8_t)(val & 0xFFU) : SETTINGS_DEFAULT_CONTRAST;
+        s_cfg.flip_180 = (hal_prefs_load_u32("cfg_flp", &val) && val != 0U) ? 1U : 0U;
+        s_cfg.buzzer_mute = (hal_prefs_load_u32("cfg_mut", &val) && val != 0U) ? 1U : 0U;
+        s_cfg.auto_dim_idx = (hal_prefs_load_u32("cfg_dim", &val) && val <= 3U)
+                                 ? (uint8_t)val : SETTINGS_DEFAULT_DIM_IDX;
+    } else if (hal_nv_load_settings(&loaded)) {
         s_cfg = loaded;
         if (s_cfg.auto_dim_idx > 3U) {
             s_cfg.auto_dim_idx = SETTINGS_DEFAULT_DIM_IDX;

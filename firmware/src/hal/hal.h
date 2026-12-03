@@ -97,6 +97,10 @@ typedef struct {
 bool hal_nv_load_settings(hal_settings_t *out);
 void hal_nv_save_settings(const hal_settings_t *in);
 
+/* Generic key-value persistence (ESP32 NVS Preferences on hardware, mock on sim) */
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val);
+bool hal_prefs_save_u32(const char *key, uint32_t val);
+
 #ifdef __cplusplus
 }
 #endif

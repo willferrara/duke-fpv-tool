@@ -133,6 +133,14 @@ void hal_nv_save_settings(const hal_settings_t *in) {
     mock_drone_save_settings(in);
 }
 
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
+    return mock_drone_prefs_load_u32(key, out_val);
+}
+
+bool hal_prefs_save_u32(const char *key, uint32_t val) {
+    return mock_drone_prefs_save_u32(key, val);
+}
+
 static void update_buttons(void) {
     uint32_t now = sim_now_ms();
     int i;
@@ -186,7 +194,7 @@ static void draw_window(HDC hdc) {
     SetBkMode(hdc, TRANSPARENT);
     SetTextColor(hdc, RGB(180, 198, 220));
     snprintf(hdr, sizeof(hdr),
-             "DUKE FPV OS v0.2  |  128x64 OLED (60 FPS)  |  BRT:%3u  FLIP:%s  BEEP:%s",
+             "DUKE FPV OS v0.3  |  128x64 OLED (60 FPS)  |  BRT:%3u  FLIP:%s  BEEP:%s",
              (unsigned)s_oled_contrast,
              s_oled_flipped ? "180" : "0  ",
              s_buzzer_muted ? "MUTE" : "ON  ");
@@ -333,7 +341,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     RegisterClassA(&wc);
 
     AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    hwnd = CreateWindowA(wc.lpszClassName, "duke-fpv-tool Simulator v0.2",
+    hwnd = CreateWindowA(wc.lpszClassName, "duke-fpv-tool Simulator v0.3",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                          CW_USEDEFAULT, CW_USEDEFAULT,
                          wr.right - wr.left, wr.bottom - wr.top,
