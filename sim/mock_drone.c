@@ -1,0 +1,268 @@
+#include "mock_drone.h"
+#include "../firmware/src/apps/app_msp.h"
+#include "../firmware/src/apps/app_crsf.h"
+#include <string.h>
+#include <math.h>
+
+#define MOCK_RING_SIZE 256
+
+typedef struct {
+    uint8_t data[MOCK_RING_SIZE];
+    size_t head;
+    size_t tail;
+} mock_ring_t;
+
+static void ring_push(mock_ring_t *r, const uint8_t *src, size_t len) {
+    size_t i;
+    for (i = 0; i < len; i++) {
+        size_t next = (r->head + 1U) % MOCK_RING_SIZE;
+        if (next == r->tail) break;
+        r->data[r->head] = src[i];
+        r->head = next;
+    }
+}
+
+static size_t ring_pop(mock_ring_t *r, uint8_t *dst, size_t max_len) {
+    size_t n = 0;
+    while (n < max_len && r->tail != r->head) {
+        dst[n++] = r->data[r->tail];
+        r->tail = (r->tail + 1U) % MOCK_RING_SIZE;
+    }
+    return n;
+}
+
+static mock_ring_t s_msp_rx;
+static mock_ring_t s_crsf_rx;
+static msp_parser_t s_fc_msp_parser;
+
+static uint8_t s_fc_pid[9];
+static uint8_t s_fc_vtx_band;
+static uint8_t s_fc_vtx_ch;
+static uint8_t s_fc_vtx_pwr;
+static uint32_t s_vbat_mv;
+static bool s_shorted;
+static bool s_rssi_fade;
+static uint32_t s_cycles;
+static uint16_t s_pwm_us;
+static bool s_pwm_en;
+static uint32_t s_last_crsf_ms;
+static uint32_t s_uart_bytes;
+static uint32_t s_tick_now;
+
+void mock_drone_init(void) {
+    mock_drone_reset();
+}
+
+void mock_drone_reset(void) {
+    memset(&s_msp_rx, 0, sizeof(s_msp_rx));
+    memset(&s_crsf_rx, 0, sizeof(s_crsf_rx));
+    msp_parser_init(&s_fc_msp_parser);
+
+    s_fc_pid[0] = 45; s_fc_pid[1] = 80; s_fc_pid[2] = 30;
+    s_fc_pid[3] = 47; s_fc_pid[4] = 84; s_fc_pid[5] = 32;
+    s_fc_pid[6] = 45; s_fc_pid[7] = 80; s_fc_pid[8] = 0;
+
+    s_fc_vtx_band = 5; /* Raceband */
+    s_fc_vtx_ch = 1;
+    s_fc_vtx_pwr = 2;  /* 100mW */
+
+    s_vbat_mv = 15400U; /* 4S @ 3.85V/cell */
+    s_shorted = false;
+    s_rssi_fade = false;
+    s_cycles = 14U;
+    s_pwm_us = 1000U;
+    s_pwm_en = false;
+    s_last_crsf_ms = 0;
+    s_uart_bytes = 0;
+    s_tick_now = 0;
+}
+
+static void fc_handle_msp(const msp_frame_t *req) {
+    uint8_t resp[MSP_MAX_PAYLOAD + 8];
+    uint8_t pay[32];
+    size_t n = 0;
+
+    if (req->cmd == MSP_CMD_ATTITUDE) {
+        double t = (double)s_tick_now * 0.002;
+        int16_t roll  = (int16_t)(sin(t) * 240.0);       /* +/- 24.0 deg */
+        int16_t pitch = (int16_t)(cos(t * 0.7) * 140.0); /* +/- 14.0 deg */
+        int16_t yaw   = (int16_t)((s_tick_now / 30U) % 360U);
+        pay[0] = (uint8_t)(roll & 0xFF);
+        pay[1] = (uint8_t)((roll >> 8) & 0xFF);
+        pay[2] = (uint8_t)(pitch & 0xFF);
+        pay[3] = (uint8_t)((pitch >> 8) & 0xFF);
+        pay[4] = (uint8_t)(yaw & 0xFF);
+        pay[5] = (uint8_t)((yaw >> 8) & 0xFF);
+        n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_ATTITUDE, pay, 6U);
+    } else if (req->cmd == MSP_CMD_PID) {
+        n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_PID, s_fc_pid, 9U);
+    } else if (req->cmd == MSP_CMD_SET_PID && req->size >= 9U) {
+        memcpy(s_fc_pid, req->payload, 9U);
+        n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_SET_PID, NULL, 0U);
+    } else if (req->cmd == MSP_CMD_VTX_CONFIG) {
+        pay[0] = 3; /* SmartAudio */
+        pay[1] = s_fc_vtx_band;
+        pay[2] = s_fc_vtx_ch;
+        pay[3] = s_fc_vtx_pwr;
+        n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_VTX_CONFIG, pay, 4U);
+    } else if (req->cmd == MSP_CMD_SET_VTX_CONFIG && req->size >= 3U) {
+        s_fc_vtx_band = (uint8_t)((req->payload[0] / 8U) + 1U);
+        s_fc_vtx_ch   = (uint8_t)((req->payload[0] % 8U) + 1U);
+        s_fc_vtx_pwr  = req->payload[2];
+        n = msp_encode_v1(resp, sizeof(resp), '>', MSP_CMD_SET_VTX_CONFIG, NULL, 0U);
+    } else if (req->cmd == MSP_CMD_EEPROM_WRITE || req->cmd == MSP_CMD_REBOOT) {
+        n = msp_encode_v1(resp, sizeof(resp), '>', req->cmd, NULL, 0U);
+    }
+
+    if (n > 0U) {
+        ring_push(&s_msp_rx, resp, n);
+        s_uart_bytes += (uint32_t)n;
+    }
+}
+
+static void emit_mock_crsf(uint32_t now_ms) {
+    uint16_t ch[16];
+    uint8_t frame[32];
+    double t = (double)now_ms * 0.003;
+    int i;
+
+    ch[0] = (uint16_t)(1500.0 + sin(t) * 450.0);        /* Roll */
+    ch[1] = (uint16_t)(1500.0 + cos(t * 0.8) * 420.0);  /* Pitch */
+    ch[2] = (uint16_t)(1450.0 + sin(t * 0.5) * 400.0);  /* Throttle */
+    ch[3] = (uint16_t)(1500.0 + sin(t * 1.3) * 350.0);  /* Yaw */
+    ch[4] = 2000U; /* AUX1 ARM */
+    ch[5] = 1500U; /* AUX2 ANGLE */
+    ch[6] = 1000U; /* AUX3 BEEPER */
+    ch[7] = 1800U; /* AUX4 TURTLE */
+    for (i = 8; i < 16; i++) {
+        ch[i] = (uint16_t)(1100 + ((i - 8) * 110));
+    }
+
+    /* RC Channels frame */
+    frame[0] = CRSF_SYNC_BYTE;
+    frame[1] = 24U; /* type(1) + payload(22) + crc(1) */
+    frame[2] = CRSF_FRAMETYPE_RC_CHANNELS;
+    crsf_pack_channels(ch, &frame[3]);
+    frame[25] = crsf_crc8(&frame[2], 23U);
+    ring_push(&s_crsf_rx, frame, 26U);
+    s_uart_bytes += 26U;
+
+    /* Link Stats frame */
+    frame[0] = CRSF_SYNC_BYTE;
+    frame[1] = 12U; /* type(1) + payload(10) + crc(1) */
+    frame[2] = CRSF_FRAMETYPE_LINK_STATS;
+    frame[3] = s_rssi_fade ? 98U : 54U;   /* uplink RSSI ant1 (-dBm) */
+    frame[4] = s_rssi_fade ? 102U : 58U;  /* uplink RSSI ant2 */
+    frame[5] = s_rssi_fade ? 62U : 100U;  /* uplink LQ % */
+    frame[6] = (uint8_t)(s_rssi_fade ? (int8_t)(-4) : (int8_t)9); /* SNR */
+    frame[7] = 0U;                        /* active antenna */
+    frame[8] = 3U;                        /* RF Mode 250Hz */
+    frame[9] = 2U;                        /* TX Power 100mW */
+    frame[10] = 60U;                      /* downlink RSSI */
+    frame[11] = 100U;                     /* downlink LQ */
+    frame[12] = 8U;                       /* downlink SNR */
+    frame[13] = crsf_crc8(&frame[2], 11U);
+    ring_push(&s_crsf_rx, frame, 14U);
+    s_uart_bytes += 14U;
+}
+
+void mock_drone_tick(uint32_t now_ms) {
+    s_tick_now = now_ms;
+    if ((now_ms - s_last_crsf_ms) >= 40U || s_last_crsf_ms == 0U) {
+        s_last_crsf_ms = now_ms;
+        emit_mock_crsf(now_ms);
+    }
+}
+
+size_t mock_drone_msp_tx(const uint8_t *buf, size_t len) {
+    size_t i;
+    msp_frame_t frame;
+    for (i = 0; i < len; i++) {
+        if (msp_parse_byte(&s_fc_msp_parser, buf[i], &frame)) {
+            fc_handle_msp(&frame);
+        }
+    }
+    return len;
+}
+
+size_t mock_drone_msp_rx(uint8_t *buf, size_t max_len) {
+    return ring_pop(&s_msp_rx, buf, max_len);
+}
+
+size_t mock_drone_crsf_rx(uint8_t *buf, size_t max_len) {
+    return ring_pop(&s_crsf_rx, buf, max_len);
+}
+
+void mock_drone_set_pwm(uint16_t us, uint16_t freq_hz, bool enabled) {
+    (void)freq_hz;
+    s_pwm_us = us;
+    s_pwm_en = enabled;
+}
+
+uint32_t mock_drone_get_vbat_mv(void) {
+    return s_vbat_mv;
+}
+
+uint16_t mock_drone_get_continuity_ohm(void) {
+    return s_shorted ? 2U : 9999U;
+}
+
+bool mock_drone_i2c_probe(uint8_t addr) {
+    switch (addr) {
+    case 0x0D: /* QMC5883L */
+    case 0x3C: /* SSD1306 */
+    case 0x68: /* MPU6050 */
+    case 0x69: /* BMI270 */
+    case 0x76: /* BMP280 */
+        return true;
+    default:
+        return false;
+    }
+}
+
+void mock_drone_uart_sniff(hal_uart_sniff_t *out) {
+    if (!out) return;
+    out->baud = 420000U;
+    out->bytes_seen = s_uart_bytes;
+    out->detected = true;
+    strncpy(out->proto, "ELRS CRSF", sizeof(out->proto) - 1U);
+    out->proto[sizeof(out->proto) - 1U] = '\0';
+}
+
+uint32_t mock_drone_get_cycles(void) {
+    return s_cycles;
+}
+
+void mock_drone_set_cycles(uint32_t cycles) {
+    s_cycles = cycles;
+}
+
+void mock_drone_set_cells(uint8_t cells) {
+    if (cells >= 1U && cells <= 6U) {
+        s_vbat_mv = (uint32_t)cells * 3850U;
+    }
+}
+
+void mock_drone_set_vbat_mv(uint32_t mv) {
+    s_vbat_mv = mv;
+}
+
+void mock_drone_toggle_short(void) {
+    s_shorted = !s_shorted;
+}
+
+void mock_drone_set_short(bool shorted) {
+    s_shorted = shorted;
+}
+
+void mock_drone_toggle_rssi_fade(void) {
+    s_rssi_fade = !s_rssi_fade;
+}
+
+uint16_t mock_drone_get_pwm_us(void) {
+    return s_pwm_us;
+}
+
+bool mock_drone_get_pwm_enabled(void) {
+    return s_pwm_en;
+}

@@ -1,0 +1,57 @@
+{
+  "project": "duke-fpv-tool",
+  "version": "1.0.0",
+  "display": {
+    "driver": "SSD1306",
+    "width": 128,
+    "height": 64,
+    "i2c_addr": "0x3C"
+  },
+  "voltage_divider": {
+    "r_top_ohm": 100000,
+    "r_bottom_ohm": 10000,
+    "ratio": 11.0,
+    "clamp": "3.3V Zener (BZX84C3V3) + BAT54S Schottky to 3V3",
+    "max_input_v": 25.2,
+    "cells_supported": "1S-6S LiPo/LiHV"
+  },
+  "targets": {
+    "xiao_esp32s3": {
+      "define": "TARGET_XIAO_ESP32S3",
+      "board": "seeed_xiao_esp32s3",
+      "description": "Production Seeed XIAO ESP32-S3 (USB-OTG Host + I2C OLED + 4 buttons + Buzzer + UART MSP/CRSF + PWM + 1S-6S ADC)",
+      "pins": {
+        "I2C_SDA": { "gpio": 5, "label": "D4 / SDA", "notes": "SSD1306 OLED SDA" },
+        "I2C_SCL": { "gpio": 6, "label": "D5 / SCL", "notes": "SSD1306 OLED SCL" },
+        "BTN_UP": { "gpio": 1, "label": "D0", "notes": "INPUT_PULLUP (non-strapping)" },
+        "BTN_DOWN": { "gpio": 2, "label": "D1", "notes": "INPUT_PULLUP (non-strapping)" },
+        "BTN_ENTER": { "gpio": 4, "label": "D3", "notes": "INPUT_PULLUP (non-strapping)" },
+        "BTN_BACK": { "gpio": 7, "label": "D8", "notes": "INPUT_PULLUP (non-strapping)" },
+        "BUZZER": { "gpio": 8, "label": "D9", "notes": "Piezo buzzer (LEDC PWM)" },
+        "UART_TX": { "gpio": 43, "label": "D6 / TX", "notes": "MSP / CRSF UART TX" },
+        "UART_RX": { "gpio": 44, "label": "D7 / RX", "notes": "MSP / CRSF UART RX" },
+        "PWM_OUT": { "gpio": 9, "label": "D10", "notes": "Motor/ESC/Servo PWM / DShot output" },
+        "ADC_VBAT": { "gpio": 3, "label": "D2 / A2", "notes": "1S-6S 100k/10k divider + 3.3V clamp" }
+      }
+    },
+    "wokwi_esp32c3": {
+      "define": "TARGET_WOKWI_ESP32C3",
+      "board": "esp32-c3-devkitm-1",
+      "wokwi_part": "board-esp32-c3-devkitm-1",
+      "description": "Wokwi ESP32-C3 DevKitM-1 + SSD1306 OLED + 4 labeled pushbuttons",
+      "pins": {
+        "I2C_SDA": { "gpio": 6, "wokwi_pin": "6", "label": "GPIO6", "notes": "SSD1306 OLED SDA" },
+        "I2C_SCL": { "gpio": 7, "wokwi_pin": "7", "label": "GPIO7", "notes": "SSD1306 OLED SCL" },
+        "BTN_UP": { "gpio": 0, "wokwi_pin": "0", "label": "GPIO0", "notes": "UP pushbutton (INPUT_PULLUP)" },
+        "BTN_DOWN": { "gpio": 1, "wokwi_pin": "1", "label": "GPIO1", "notes": "DOWN pushbutton (INPUT_PULLUP)" },
+        "BTN_ENTER": { "gpio": 3, "wokwi_pin": "3", "label": "GPIO3", "notes": "ENTER pushbutton (INPUT_PULLUP)" },
+        "BTN_BACK": { "gpio": 4, "wokwi_pin": "4", "label": "GPIO4", "notes": "BACK pushbutton (INPUT_PULLUP)" },
+        "BUZZER": { "gpio": 5, "wokwi_pin": "5", "label": "GPIO5", "notes": "Piezo buzzer" },
+        "UART_TX": { "gpio": 21, "wokwi_pin": "TX", "label": "TX0", "notes": "UART TX / Serial Monitor" },
+        "UART_RX": { "gpio": 20, "wokwi_pin": "RX", "label": "RX0", "notes": "UART RX / Serial Monitor" },
+        "PWM_OUT": { "gpio": 10, "wokwi_pin": "10", "label": "GPIO10", "notes": "ESC/Servo PWM output" },
+        "ADC_VBAT": { "gpio": 2, "wokwi_pin": "2", "label": "GPIO2", "notes": "1S-6S ADC sense input" }
+      }
+    }
+  }
+}

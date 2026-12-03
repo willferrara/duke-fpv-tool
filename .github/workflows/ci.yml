@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Generate hardware & Wokwi artifacts
+        run: python3 tools/gen_hw.py
+
+      - name: Validate wokwi/diagram.json & generated files
+        run: |
+          python3 -c "
+          import json, pathlib
+          d = json.loads(pathlib.Path('wokwi/diagram.json').read_text(encoding='utf-8'))
+          assert d.get('parts') and d.get('connections'), 'Invalid diagram.json'
+          assert pathlib.Path('wokwi/sketch.ino').stat().st_size > 1000
+          assert pathlib.Path('firmware/include/pinmap.h').stat().st_size > 200
+          print('Wokwi diagram & generated artifacts valid:', len(d['parts']), 'parts,', len(d['connections']), 'connections')
+          "
+
+      - name: Compile and run headless_test with strict C99 gcc
+        run: |
+          mkdir -p build/frames
+          gcc -std=c99 -Wall -Wextra -Werror \
+            -Ifirmware/src -Ifirmware/include \
+            firmware/src/ui/gfx.c \
+            firmware/src/ui/menu.c \
+            firmware/src/apps/app_msp.c \
+            firmware/src/apps/app_crsf.c \
+            firmware/src/apps/app_pwm.c \
+            firmware/src/apps/app_lipo.c \
+            firmware/src/apps/app_sniffer.c \
+            sim/mock_drone.c \
+            sim/headless_test.c \
+            -lm -o build/headless_test
+          ./build/headless_test
+          ls -la build/frames/

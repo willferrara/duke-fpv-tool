@@ -1,0 +1,9 @@
+build/
+.pio/
+*.bak.*
+*.exe
+*.obj
+*.o
+__pycache__/
+*.pyc
+.vscode/
