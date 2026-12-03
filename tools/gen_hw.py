@@ -252,6 +252,7 @@ static bool     g_btn_raw[HAL_BTN_COUNT];
 static bool     g_btn_state[HAL_BTN_COUNT];
 static uint32_t g_btn_debounce_ms[HAL_BTN_COUNT];
 static uint32_t g_btn_press_start[HAL_BTN_COUNT];
+static uint32_t g_btn_last_repeat[HAL_BTN_COUNT];
 static bool     g_btn_hold_fired[HAL_BTN_COUNT];
 static hal_btn_event_t g_btn_evt[HAL_BTN_COUNT];
 static bool     g_buzzer_muted = false;
@@ -394,12 +395,22 @@ static void poll_gpio_buttons(uint32_t now) {
         g_btn_state[i] = pressed;
         if (pressed) {
           g_btn_press_start[i] = now;
+          g_btn_last_repeat[i] = now;
           g_btn_hold_fired[i] = false;
           g_btn_evt[i] = HAL_EVT_PRESS;
         }
-      } else if (pressed && !g_btn_hold_fired[i] && (now - g_btn_press_start[i]) >= 600U) {
-        g_btn_hold_fired[i] = true;
-        g_btn_evt[i] = HAL_EVT_HOLD;
+      } else if (pressed) {
+        uint32_t held = now - g_btn_press_start[i];
+        if ((i == HAL_BTN_UP || i == HAL_BTN_DOWN) && held >= 400U) {
+          uint32_t interval = (held >= 1000U) ? 60U : 120U;
+          if ((now - g_btn_last_repeat[i]) >= interval) {
+            g_btn_last_repeat[i] = now;
+            g_btn_evt[i] = HAL_EVT_PRESS;
+          }
+        } else if (!g_btn_hold_fired[i] && held >= 600U) {
+          g_btn_hold_fired[i] = true;
+          g_btn_evt[i] = HAL_EVT_HOLD;
+        }
       }
     }
   }

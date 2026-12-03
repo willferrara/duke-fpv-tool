@@ -22,8 +22,9 @@ static uint32_t s_last_msp_poll_ms;
 static uint32_t s_last_msp_rx_ms;
 static uint32_t s_last_crsf_rx_ms;
 static uint8_t s_i2c_found;
+static bool s_detail_view;
 
-static void copy_str_safe(char *dst, size_t cap, const char *src) {
+static void triage_copy_str(char *dst, size_t cap, const char *src) {
     size_t n;
     if (!dst || cap == 0U) return;
     if (!src) {
@@ -36,7 +37,7 @@ static void copy_str_safe(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
-static const char *status_tag(triage_status_t st) {
+static const char *triage_status_tag(triage_status_t st) {
     switch (st) {
     case TRIAGE_PASS: return "OK";
     case TRIAGE_WARN: return "WN";
@@ -45,15 +46,15 @@ static const char *status_tag(triage_status_t st) {
     }
 }
 
-static void send_msp_probe(uint8_t cmd) {
+static void triage_send_msp_probe(uint8_t cmd) {
     uint8_t wire[12];
     size_t n = msp_encode_v1(wire, sizeof(wire), '<', cmd, NULL, 0U);
     if (n > 0U) {
-        hal_msp_write(wire, n);
+        (void)hal_msp_write(wire, n);
     }
 }
 
-static void scan_i2c_bus(void) {
+static void triage_scan_i2c_bus(void) {
     uint8_t addr;
     uint8_t count = 0U;
     for (addr = 0x08U; addr <= 0x77U; addr++) {
@@ -64,7 +65,7 @@ static void scan_i2c_bus(void) {
     s_i2c_found = count;
 }
 
-static void poll_streams(uint32_t now_ms) {
+static void triage_poll_streams(uint32_t now_ms) {
     uint8_t buf[64];
     size_t n, i;
     msp_frame_t mf;
@@ -73,8 +74,8 @@ static void poll_streams(uint32_t now_ms) {
     /* Periodic MSP probe */
     if (s_last_msp_poll_ms == 0U || (now_ms - s_last_msp_poll_ms) >= TRIAGE_MSP_POLL_MS) {
         s_last_msp_poll_ms = now_ms;
-        send_msp_probe((uint8_t)MSP_CMD_VTX_CONFIG);
-        send_msp_probe((uint8_t)MSP_CMD_ATTITUDE);
+        triage_send_msp_probe((uint8_t)MSP_CMD_VTX_CONFIG);
+        triage_send_msp_probe((uint8_t)MSP_CMD_ATTITUDE);
     }
 
     /* Drain MSP responses */
@@ -106,12 +107,15 @@ static void poll_streams(uint32_t now_ms) {
     }
 }
 
-static void evaluate_subsystems(uint32_t now_ms) {
+static void triage_evaluate(uint32_t now_ms) {
     hal_uart_sniff_t uart;
     const char *hint = "ALL 4 SYSTEMS GO!";
+    const char *cause = "ALL SYSTEMS GO";
     triage_status_t worst = TRIAGE_PASS;
+    uint32_t score = 0U;
+    bool critical_fault = false;
 
-    /* 1. BAT: Voltage, per-cell status, and continuity/short flag */
+    /* 1. BAT (35 pts): Voltage, per-cell status, and continuity/short flag */
     s_rep.pack_mv = hal_adc_read_mv();
     s_rep.cont_ohm = hal_continuity_read_ohm();
     s_rep.bat_short = (s_rep.cont_ohm < TRIAGE_SHORT_OHM_THRESH);
@@ -120,44 +124,51 @@ static void evaluate_subsystems(uint32_t now_ms) {
 
     if (s_rep.bat_short) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "SHORT");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "SHORT");
     } else if (s_rep.cells == 0U) {
         s_rep.bat_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
     } else if (s_rep.cell_mv < TRIAGE_CELL_LOW_MV) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "LOW");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "LOW");
     } else if (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OVER");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "OVER");
     } else if (s_rep.cell_mv <= TRIAGE_CELL_STOR_MAX_MV) {
         s_rep.bat_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "STOR");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "STOR");
     } else {
         s_rep.bat_status = TRIAGE_PASS;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OK");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "OK");
     }
 
-    /* 2. CRS: LQ%, RSSI, and frame activity */
+    if (s_rep.bat_status == TRIAGE_PASS) score += 35U;
+    else if (s_rep.bat_status == TRIAGE_WARN) score += 20U;
+
+    /* 2. CRS (25 pts): LQ%, RSSI, and frame activity */
     if (s_rep.crsf_frames == 0U || (now_ms - s_last_crsf_rx_ms) > TRIAGE_CRSF_STALE_MS) {
         s_rep.crs_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
     } else if (s_rep.lq_pct < 75U || s_rep.rssi_dbm < -90) {
         s_rep.crs_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "WEAK");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "WEAK");
     } else {
         s_rep.crs_status = TRIAGE_PASS;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "OK");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "OK");
     }
 
-    /* 3. MSP: FC/VTX link status */
+    if (s_rep.crs_status == TRIAGE_PASS) score += 25U;
+    else if (s_rep.crs_status == TRIAGE_WARN) score += 12U;
+
+    /* 3. MSP (20 pts): FC/VTX link status */
     if (s_rep.msp_frames == 0U || (now_ms - s_last_msp_rx_ms) > TRIAGE_MSP_STALE_MS) {
         s_rep.msp_status = TRIAGE_FAIL;
     } else {
         s_rep.msp_status = TRIAGE_PASS;
+        score += 20U;
     }
 
-    /* 4. BUS: I2C & UART stream summary */
+    /* 4. BUS (20 pts): I2C & UART stream summary */
     memset(&uart, 0, sizeof(uart));
     hal_uart_sniff_poll(&uart);
     s_rep.i2c_count = s_i2c_found;
@@ -167,29 +178,52 @@ static void evaluate_subsystems(uint32_t now_ms) {
         s_rep.bus_status = TRIAGE_FAIL;
     } else if (s_rep.i2c_count > 0U && s_rep.uart_active) {
         s_rep.bus_status = TRIAGE_PASS;
+        score += 20U;
     } else if (s_rep.i2c_count > 0U || s_rep.uart_active) {
         s_rep.bus_status = TRIAGE_WARN;
+        score += 10U;
     } else {
         s_rep.bus_status = TRIAGE_FAIL;
     }
 
-    /* Prioritize actionable fault hint (most critical safety fault first) */
+    /* Cap score severely on a direct short-circuit */
+    if (s_rep.bat_short && score > 15U) {
+        score = 15U;
+    }
+    if (score > 100U) {
+        score = 100U;
+    }
+
+    /* Rank #1 probable root cause & actionable fault hint (most critical first) */
     if (s_rep.bat_short) {
-        hint = "SHORT! UNPLUG BATT";
+        cause = "SHORT DETECTED";
+        hint  = "SHORT! UNPLUG BATT";
     } else if (s_rep.bat_status == TRIAGE_FAIL) {
-        hint = (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) ? "OVERVOLT! CHECK VDIV" : "LOW CELL! DO NOT FLY";
+        if (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) {
+            cause = "OVERVOLT PACK";
+            hint  = "OVERVOLT! CHECK VDIV";
+        } else {
+            cause = "LOW CELL";
+            hint  = "LOW CELL! DO NOT FLY";
+        }
     } else if (s_rep.crs_status == TRIAGE_FAIL) {
-        hint = "NO-RX! CHECK ELRS";
+        cause = "RX NO LINK";
+        hint  = "NO-RX! CHECK ELRS";
     } else if (s_rep.msp_status == TRIAGE_FAIL) {
-        hint = "NO-FC! CHECK MSP TX";
+        cause = "FC UART SILENT";
+        hint  = "NO-FC! CHECK MSP TX";
     } else if (s_rep.bus_status == TRIAGE_FAIL) {
-        hint = "BUS SILENT OR SHORT";
+        cause = "I2C BUS EMPTY";
+        hint  = "BUS SILENT OR SHORT";
     } else if (s_rep.crs_status == TRIAGE_WARN) {
-        hint = "WEAK RF! CHECK ANT";
+        cause = "WEAK RF LINK";
+        hint  = "WEAK RF! CHECK ANT";
     } else if (s_rep.bat_status == TRIAGE_WARN) {
-        hint = (s_rep.cells == 0U) ? "PLUG 1S-6S PACK IN" : "STOR PACK - CHARGE";
+        cause = (s_rep.cells == 0U) ? "NO PACK PLUGGED" : "STORAGE CHARGE";
+        hint  = (s_rep.cells == 0U) ? "PLUG 1S-6S PACK IN" : "STOR PACK - CHARGE";
     } else if (s_rep.bus_status == TRIAGE_WARN) {
-        hint = "PARTIAL BUS SIGNAL";
+        cause = (s_rep.i2c_count == 0U) ? "I2C BUS EMPTY" : "UART IDLE";
+        hint  = "PARTIAL BUS SIGNAL";
     }
 
     if (s_rep.bat_status > worst) worst = s_rep.bat_status;
@@ -197,8 +231,13 @@ static void evaluate_subsystems(uint32_t now_ms) {
     if (s_rep.msp_status > worst) worst = s_rep.msp_status;
     if (s_rep.bus_status > worst) worst = s_rep.bus_status;
 
+    critical_fault = (worst == TRIAGE_FAIL);
     s_rep.overall = worst;
-    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), hint);
+    s_rep.health_score = (uint8_t)score;
+    triage_copy_str(s_rep.verdict, sizeof(s_rep.verdict),
+                    fpv_health_verdict(s_rep.health_score, critical_fault));
+    triage_copy_str(s_rep.root_cause, sizeof(s_rep.root_cause), cause);
+    triage_copy_str(s_rep.hint, sizeof(s_rep.hint), hint);
 }
 
 void app_triage_init(void) {
@@ -209,9 +248,12 @@ void app_triage_init(void) {
     s_last_msp_rx_ms = 0U;
     s_last_crsf_rx_ms = 0U;
     s_i2c_found = 0U;
-    copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
-    copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
-    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), "SCANNING...");
+    s_detail_view = false;
+    triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+    triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+    triage_copy_str(s_rep.verdict, sizeof(s_rep.verdict), "CAUTION");
+    triage_copy_str(s_rep.root_cause, sizeof(s_rep.root_cause), "SCANNING...");
+    triage_copy_str(s_rep.hint, sizeof(s_rep.hint), "SCANNING...");
 }
 
 void app_triage_rescan(uint32_t now_ms) {
@@ -221,20 +263,24 @@ void app_triage_rescan(uint32_t now_ms) {
     s_last_msp_poll_ms = 0U;
     s_last_msp_rx_ms = 0U;
     s_last_crsf_rx_ms = 0U;
-    scan_i2c_bus();
-    poll_streams(now_ms);
-    evaluate_subsystems(now_ms);
+    triage_scan_i2c_bus();
+    triage_poll_streams(now_ms);
+    triage_evaluate(now_ms);
 }
 
 void app_triage_enter(void) {
+    s_detail_view = false;
     app_triage_rescan(hal_millis());
 }
 
 void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                      hal_btn_event_t enter, hal_btn_event_t back) {
-    (void)up;
-    (void)down;
     (void)back;
+
+    if (up == HAL_EVT_PRESS || down == HAL_EVT_PRESS) {
+        s_detail_view = !s_detail_view;
+        hal_buzzer_tone(1750, 12);
+    }
 
     if (enter == HAL_EVT_PRESS) {
         app_triage_rescan(now_ms);
@@ -243,73 +289,91 @@ void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         return;
     }
 
-    poll_streams(now_ms);
-    evaluate_subsystems(now_ms);
+    triage_poll_streams(now_ms);
+    triage_evaluate(now_ms);
 }
 
 void app_triage_render(gfx_t *g, uint32_t now_ms) {
     (void)now_ms;
 
-    /* Row 1: BAT */
+    if (!s_detail_view) {
+        /* Hero Health Score + Verdict Badge + 2x2 Subsystem Matrix */
+        char score_buf[8];
+        snprintf(score_buf, sizeof(score_buf), "%3u%%", (unsigned)s_rep.health_score);
+        gfx_draw_num_lg(g, 2, 12, score_buf);
+        gfx_draw_badge(g, 2, 24, s_rep.verdict, (s_rep.overall != TRIAGE_PASS));
+
+        /* Compact 2x2 subsystem matrix on right */
+        gfx_round_rect(g, 52, 11, 74, 24, true);
+        gfx_printf(g, 55, 14, "B:%s", triage_status_tag(s_rep.bat_status));
+        gfx_printf(g, 92, 14, "C:%s", triage_status_tag(s_rep.crs_status));
+        gfx_printf(g, 55, 24, "M:%s", triage_status_tag(s_rep.msp_status));
+        gfx_printf(g, 92, 24, "I:%s", triage_status_tag(s_rep.bus_status));
+
+        /* Ticked health bar */
+        gfx_progress_bar_ticks(g, 2, 37, 124, 6, (int)s_rep.health_score, 4);
+
+        /* #1 Ranked probable root cause banner */
+        if (s_rep.overall == TRIAGE_FAIL) {
+            gfx_fill_rect(g, 0, 45, HAL_DISPLAY_W, 9, true);
+            gfx_printf_inv(g, 2, 46, "#1 %s", s_rep.root_cause);
+        } else {
+            gfx_printf(g, 2, 46, "#1 %s", s_rep.root_cause);
+        }
+
+        gfx_draw_context_strip(g, "ENT:SCAN", "U/D:DETAIL");
+        return;
+    }
+
+    /* Detailed 4-Subsystem Matrix View */
     if (s_rep.bat_short) {
         gfx_printf(g, 2, 11, "BAT[%s] SHORT %uOhm",
-                   status_tag(s_rep.bat_status), (unsigned)s_rep.cont_ohm);
+                   triage_status_tag(s_rep.bat_status), (unsigned)s_rep.cont_ohm);
     } else if (s_rep.cells > 0U) {
         gfx_printf(g, 2, 11, "BAT[%s] %uS %lu.%02luV %s",
-                   status_tag(s_rep.bat_status),
+                   triage_status_tag(s_rep.bat_status),
                    (unsigned)s_rep.cells,
                    (unsigned long)(s_rep.cell_mv / 1000U),
                    (unsigned long)((s_rep.cell_mv % 1000U) / 10U),
                    s_rep.bat_label);
     } else {
-        gfx_printf(g, 2, 11, "BAT[%s] NO PACK", status_tag(s_rep.bat_status));
+        gfx_printf(g, 2, 11, "BAT[%s] NO PACK", triage_status_tag(s_rep.bat_status));
     }
 
-    /* Row 2: CRS */
     if (s_rep.crs_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 20, "CRS[%s] NO-RX LINK", status_tag(s_rep.crs_status));
+        gfx_printf(g, 2, 20, "CRS[%s] NO-RX LINK", triage_status_tag(s_rep.crs_status));
     } else {
         gfx_printf(g, 2, 20, "CRS[%s] LQ%3u %ddB",
-                   status_tag(s_rep.crs_status),
+                   triage_status_tag(s_rep.crs_status),
                    (unsigned)s_rep.lq_pct,
                    (int)s_rep.rssi_dbm);
     }
 
-    /* Row 3: MSP */
     if (s_rep.msp_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 29, "MSP[%s] NO-FC LINK", status_tag(s_rep.msp_status));
+        gfx_printf(g, 2, 29, "MSP[%s] NO-FC LINK", triage_status_tag(s_rep.msp_status));
     } else if (s_rep.has_vtx) {
         gfx_printf(g, 2, 29, "MSP[%s] %s%u %s",
-                   status_tag(s_rep.msp_status),
+                   triage_status_tag(s_rep.msp_status),
                    vtx_band_label(s_rep.vtx_band),
                    (unsigned)s_rep.vtx_ch,
                    vtx_power_label(s_rep.vtx_pwr));
     } else {
-        gfx_printf(g, 2, 29, "MSP[%s] FC LINK OK", status_tag(s_rep.msp_status));
+        gfx_printf(g, 2, 29, "MSP[%s] FC LINK OK", triage_status_tag(s_rep.msp_status));
     }
 
-    /* Row 4: BUS */
     if (s_rep.bat_short || s_rep.i2c_count > 32U) {
-        gfx_printf(g, 2, 38, "BUS[%s] BUS SHORT!", status_tag(s_rep.bus_status));
+        gfx_printf(g, 2, 38, "BUS[%s] BUS SHORT!", triage_status_tag(s_rep.bus_status));
     } else if (s_rep.bus_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 38, "BUS[%s] SILENT BUS", status_tag(s_rep.bus_status));
+        gfx_printf(g, 2, 38, "BUS[%s] SILENT BUS", triage_status_tag(s_rep.bus_status));
     } else {
         gfx_printf(g, 2, 38, "BUS[%s] %uI2C %s",
-                   status_tag(s_rep.bus_status),
+                   triage_status_tag(s_rep.bus_status),
                    (unsigned)s_rep.i2c_count,
                    s_rep.uart_active ? "+UART" : "NO-U");
     }
 
-    /* Actionable fault hint bar */
-    gfx_hline(g, 0, 47, HAL_DISPLAY_W, true);
-    if (s_rep.overall == TRIAGE_FAIL) {
-        gfx_fill_rect(g, 0, 48, HAL_DISPLAY_W, 9, true);
-        gfx_draw_str_inv(g, 2, 49, s_rep.hint);
-    } else {
-        gfx_draw_str(g, 2, 49, s_rep.hint);
-    }
-
-    gfx_draw_str(g, 2, 57, "ENT:RESCAN  BK:MENU");
+    gfx_printf(g, 2, 46, "SCORE:%3u%% %s", (unsigned)s_rep.health_score, s_rep.verdict);
+    gfx_draw_context_strip(g, "ENT:SCAN", "U/D:SCORE");
 }
 
 const triage_report_t *app_triage_get_report(void) {

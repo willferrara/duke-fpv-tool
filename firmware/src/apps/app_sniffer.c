@@ -86,21 +86,21 @@ void app_sniffer_render(gfx_t *g, uint32_t now_ms) {
             gfx_draw_str(g, 2, 28, "LISTENING ON UART...");
             gfx_draw_str(g, 2, 40, "115200 / 420000 bps");
         }
-        gfx_draw_str(g, 2, 55, "UP/DN:I2C  ENT:PROBE");
+        gfx_draw_context_strip(g, "U/D:I2C", "ENT:PROBE");
         return;
     }
 
-    gfx_printf(g, 2, 12, "I2C SCAN (%d FOUND)", s_dev_count);
+    gfx_printf(g, 2, 11, "I2C SCAN (%d FOUND)", s_dev_count);
     if (s_dev_count == 0) {
-        gfx_draw_str(g, 2, 28, "No I2C devices found");
+        gfx_draw_badge(g, 18, 26, "BUS EMPTY", true);
     } else {
         for (i = 0; i < 3; i++) {
             int idx = s_scroll + i;
             if (idx >= s_dev_count) break;
-            gfx_printf(g, 2, 23 + i * 10, "0x%02X %s",
+            gfx_printf(g, 2, 22 + i * 10, "0x%02X %s",
                        (unsigned)s_devs[idx],
                        sniffer_identify_i2c(s_devs[idx]));
         }
     }
-    gfx_draw_str(g, 2, 55, "UP/DN:UART ENT:SCAN");
+    gfx_draw_context_strip(g, "U/D:UART", "ENT:SCAN");
 }

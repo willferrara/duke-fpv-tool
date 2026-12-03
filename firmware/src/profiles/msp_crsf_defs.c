@@ -1,4 +1,5 @@
 #include "msp_crsf_defs.h"
+#include <string.h>
 
 static const char *kVtxBandShort[VTX_BAND_COUNT] = { "A", "B", "E", "F", "R" };
 
@@ -107,6 +108,55 @@ uint16_t crsf_rf_mode_hz(uint8_t rf_mode) {
     return (rf_mode < 8U) ? kCrsfRfRates[rf_mode] : 250U;
 }
 
+link_grade_t crsf_grade_link(uint8_t lq_pct, int8_t rssi_dbm, int8_t snr_db, bool active) {
+    if (!active || lq_pct == 0U) {
+        return LINK_GRADE_LOST;
+    }
+    if (lq_pct < 75U || rssi_dbm < -90 || snr_db < -2) {
+        return LINK_GRADE_WEAK;
+    }
+    if (lq_pct >= 95U && rssi_dbm >= -72 && snr_db >= 4) {
+        return LINK_GRADE_EXCELLENT;
+    }
+    return LINK_GRADE_GOOD;
+}
+
+const char *crsf_grade_label(link_grade_t grade) {
+    switch (grade) {
+    case LINK_GRADE_EXCELLENT: return "EXCL";
+    case LINK_GRADE_GOOD:      return "GOOD";
+    case LINK_GRADE_WEAK:      return "WEAK";
+    case LINK_GRADE_LOST:      return "LOST";
+    default:                   return "----";
+    }
+}
+
+int crsf_link_margin_db(int8_t rssi_dbm, uint16_t pkt_rate_hz) {
+    int floor_dbm;
+    if (pkt_rate_hz <= 50U) {
+        floor_dbm = -115;
+    } else if (pkt_rate_hz <= 150U) {
+        floor_dbm = -112;
+    } else if (pkt_rate_hz <= 250U) {
+        floor_dbm = -108;
+    } else if (pkt_rate_hz <= 500U) {
+        floor_dbm = -105;
+    } else {
+        floor_dbm = -100;
+    }
+    return (int)rssi_dbm - floor_dbm;
+}
+
+const char *fpv_health_verdict(uint8_t score_pct, bool has_critical_fault) {
+    if (has_critical_fault || score_pct < 50U) {
+        return "FAULT";
+    }
+    if (score_pct < 85U) {
+        return "CAUTION";
+    }
+    return "GO";
+}
+
 size_t fpv_rate_preset_count(void) {
     return RATE_PRESET_COUNT;
 }
@@ -116,4 +166,17 @@ const fpv_rate_preset_t *fpv_rate_preset_get(size_t index) {
         return NULL;
     }
     return &kRatePresets[index];
+}
+
+const fpv_rate_preset_t *fpv_rate_preset_find(const char *name) {
+    size_t i;
+    if (!name || name[0] == '\0') {
+        return NULL;
+    }
+    for (i = 0U; i < RATE_PRESET_COUNT; i++) {
+        if (strcmp(kRatePresets[i].name, name) == 0) {
+            return &kRatePresets[i];
+        }
+    }
+    return NULL;
 }

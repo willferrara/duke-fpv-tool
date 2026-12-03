@@ -45,8 +45,11 @@ typedef struct {
     uint8_t i2c_count;
     bool uart_active;
 
-    /* Overall status & actionable fault hint */
+    /* Overall status, v0.4 Health Score (0..100%), verdict & #1 root cause */
     triage_status_t overall;
+    uint8_t health_score;
+    char verdict[10];    /* "GO", "CAUTION", "FAULT" */
+    char root_cause[24]; /* Ranked #1 probable root cause */
     char hint[24];
 } triage_report_t;
 

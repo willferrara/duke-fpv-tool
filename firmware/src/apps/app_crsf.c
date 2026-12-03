@@ -108,13 +108,9 @@ void crsf_pack_channels(const uint16_t ch_us[16], uint8_t payload[22]) {
 static crsf_parser_t s_crsf;
 static uint16_t s_ch[16];
 static crsf_link_stats_t s_link;
-static int s_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
-static uint32_t s_pkts;
-
-static uint16_t rf_mode_to_hz(uint8_t mode) {
-    static const uint16_t kRates[8] = {4, 50, 150, 250, 500, 1000, 333, 100};
-    return (mode < 8U) ? kRates[mode] : 250U;
-}
+static int s_crsf_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
+static uint32_t s_crsf_pkts;
+static uint32_t s_crsf_last_rx_ms;
 
 void app_crsf_init(void) {
     int i;
@@ -127,12 +123,13 @@ void app_crsf_init(void) {
     s_link.snr_db = 9;
     s_link.rf_mode = 3;
     s_link.pkt_rate_hz = 250;
-    s_page = 0;
-    s_pkts = 0;
+    s_crsf_page = 0;
+    s_crsf_pkts = 0;
+    s_crsf_last_rx_ms = 0;
 }
 
 void app_crsf_enter(void) {
-    s_page = 0;
+    s_crsf_page = 0;
 }
 
 void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
@@ -141,14 +138,13 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     size_t n, i;
     crsf_frame_t frame;
 
-    (void)now_ms;
-    (void)enter;
     (void)back;
 
     n = hal_crsf_read(rx, sizeof(rx));
     for (i = 0; i < n; i++) {
         if (crsf_parse_byte(&s_crsf, rx[i], &frame)) {
-            s_pkts++;
+            s_crsf_pkts++;
+            s_crsf_last_rx_ms = now_ms;
             if (frame.type == CRSF_FRAMETYPE_RC_CHANNELS && frame.payload_len >= 22U) {
                 crsf_unpack_channels(frame.payload, s_ch);
             } else if (frame.type == CRSF_FRAMETYPE_LINK_STATS && frame.payload_len >= 7U) {
@@ -156,71 +152,70 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                 s_link.lq_pct = frame.payload[2];
                 s_link.snr_db = (int8_t)frame.payload[3];
                 s_link.rf_mode = frame.payload[5];
-                s_link.pkt_rate_hz = rf_mode_to_hz(s_link.rf_mode);
+                s_link.pkt_rate_hz = crsf_rf_mode_hz(s_link.rf_mode);
                 s_link.tx_pwr_idx = frame.payload[6];
             }
         }
     }
 
-    if (down == HAL_EVT_PRESS) {
-        s_page = (s_page + 1) % 4;
+    if (down == HAL_EVT_PRESS || enter == HAL_EVT_PRESS) {
+        s_crsf_page = (s_crsf_page + 1) % 4;
     } else if (up == HAL_EVT_PRESS) {
-        s_page = (s_page + 3) % 4;
+        s_crsf_page = (s_crsf_page + 3) % 4;
     }
 }
 
 void app_crsf_render(gfx_t *g, uint32_t now_ms) {
     int i;
-    (void)now_ms;
+    bool active = (s_crsf_pkts > 0U && (now_ms - s_crsf_last_rx_ms) <= 1500U);
+    link_grade_t grade = crsf_grade_link(s_link.lq_pct, s_link.rssi_dbm, s_link.snr_db, active);
+    const char *grade_str = crsf_grade_label(grade);
 
-    if (s_page == 0) {
-        /* Dual-stick Mode 2 visualization + live RF telemetry */
-        gfx_stick_box(g, 2, 12, 36, (int)s_ch[3], (int)s_ch[2], "T/Y");
-        gfx_stick_box(g, 42, 12, 36, (int)s_ch[0], (int)s_ch[1], "R/P");
+    if (s_crsf_page == 0) {
+        /* Dual-stick Mode 2 visualization + live RF telemetry + Link Grade pill */
+        gfx_stick_box(g, 2, 11, 35, (int)s_ch[3], (int)s_ch[2], "T/Y");
+        gfx_stick_box(g, 41, 11, 35, (int)s_ch[0], (int)s_ch[1], "R/P");
 
-        gfx_printf(g, 82, 12, "LQ:%3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 82, 21, 44, 6, (int)s_link.lq_pct);
-        gfx_printf(g, 82, 30, "%4ddB", (int)s_link.rssi_dbm);
-        gfx_printf(g, 82, 39, "SN:%+3d", (int)s_link.snr_db);
-        gfx_printf(g, 82, 48, "%3u Hz", (unsigned)s_link.pkt_rate_hz);
-        if (s_link.lq_pct < 70U) {
-            gfx_draw_str_inv(g, 82, 56, " LOW LQ");
-        } else {
-            gfx_draw_str(g, 84, 56, "DN:CH1");
-        }
-    } else if (s_page == 1 || s_page == 2) {
-        int base = (s_page - 1) * 8;
-        gfx_printf(g, 2, 12, "ELRS CH%d-%d LQ:%u%%", base + 1, base + 8, (unsigned)s_link.lq_pct);
+        gfx_draw_badge(g, 82, 11, grade_str, (grade >= LINK_GRADE_WEAK));
+        gfx_printf(g, 82, 22, "LQ:%3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar_ticks(g, 82, 30, 44, 6, (int)s_link.lq_pct, 4);
+        gfx_printf(g, 82, 38, "%4ddB", (int)s_link.rssi_dbm);
+        gfx_printf(g, 82, 47, "%3uHz", (unsigned)s_link.pkt_rate_hz);
+        gfx_draw_context_strip(g, "U/D:PAGE", "BK:MENU");
+    } else if (s_crsf_page == 1 || s_crsf_page == 2) {
+        int base = (s_crsf_page - 1) * 8;
+        gfx_printf(g, 2, 11, "ELRS CH%d-%d %s", base + 1, base + 8, grade_str);
         for (i = 0; i < 8; i++) {
             int col = (i < 4) ? 0 : 1;
             int row = i % 4;
             int x = col * 64 + 2;
-            int y = 23 + row * 10;
+            int y = 21 + row * 8;
             gfx_printf(g, x, y, "%2d", base + i + 1);
-            gfx_bar_graph(g, x + 14, y, 46, 7, (int)s_ch[base + i], 1000, 2000);
+            gfx_bar_graph(g, x + 14, y, 46, 6, (int)s_ch[base + i], 1000, 2000);
         }
+        gfx_draw_context_strip(g, "U/D:PAGE", "BK:MENU");
     } else {
         int rssi_pct = ((int)s_link.rssi_dbm + 120) * 100 / 90;
         int snr_pct = ((int)s_link.snr_db + 10) * 100 / 25;
+        int margin_db = crsf_link_margin_db(s_link.rssi_dbm, s_link.pkt_rate_hz);
         if (rssi_pct < 0) rssi_pct = 0;
         if (rssi_pct > 100) rssi_pct = 100;
         if (snr_pct < 0) snr_pct = 0;
         if (snr_pct > 100) snr_pct = 100;
 
-        if (s_link.lq_pct < 70U) {
-            gfx_draw_str_inv(g, 2, 11, " ELRS LINK FAULT! ");
-        } else {
-            gfx_printf(g, 2, 11, "ELRS LINK  %uHz", (unsigned)s_link.pkt_rate_hz);
-        }
-        gfx_printf(g, 2, 22, "LQ  %3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 56, 22, 70, 7, (int)s_link.lq_pct);
+        gfx_draw_badge(g, 2, 11, grade_str, (grade >= LINK_GRADE_WEAK));
+        gfx_printf(g, 34, 12, "%3uHz MGN:%+2ddB",
+                   (unsigned)s_link.pkt_rate_hz, margin_db);
 
-        gfx_printf(g, 2, 33, "RS %4d", (int)s_link.rssi_dbm);
-        gfx_progress_bar(g, 56, 33, 70, 7, rssi_pct);
+        gfx_printf(g, 2, 22, "LQ %3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar_ticks(g, 52, 22, 74, 7, (int)s_link.lq_pct, 4);
 
-        gfx_printf(g, 2, 44, "SN %+3ddB", (int)s_link.snr_db);
-        gfx_progress_bar(g, 56, 44, 70, 7, snr_pct);
+        gfx_printf(g, 2, 32, "RS %4d", (int)s_link.rssi_dbm);
+        gfx_progress_bar_ticks(g, 52, 32, 74, 7, rssi_pct, 4);
 
-        gfx_printf(g, 2, 55, "PKTS:%lu  DN:STK", (unsigned long)s_pkts);
+        gfx_printf(g, 2, 42, "SN %+3ddB", (int)s_link.snr_db);
+        gfx_progress_bar_ticks(g, 52, 42, 74, 7, snr_pct, 4);
+
+        gfx_draw_context_strip(g, "U/D:STICKS", "BK:MENU");
     }
 }

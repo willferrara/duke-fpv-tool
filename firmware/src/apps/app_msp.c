@@ -99,25 +99,28 @@ bool msp_parse_byte(msp_parser_t *p, uint8_t b, msp_frame_t *out) {
 /* ==================== MSP App State ==================== */
 typedef enum {
     MSP_VIEW_ATTITUDE = 0,
-    MSP_VIEW_PID = 1,
-    MSP_VIEW_VTX = 2,
-    MSP_VIEW_SAVE = 3,
-    MSP_VIEW_COUNT = 4
+    MSP_VIEW_PID      = 1,
+    MSP_VIEW_PRESETS  = 2,
+    MSP_VIEW_VTX      = 3,
+    MSP_VIEW_SAVE     = 4,
+    MSP_VIEW_COUNT    = 5
 } msp_view_t;
 
-static msp_parser_t s_parser;
-static msp_view_t s_view;
+static msp_parser_t s_msp_parser_app;
+static msp_view_t s_msp_view;
 static int16_t s_roll_ddeg;   /* 0.1 deg */
 static int16_t s_pitch_ddeg;  /* 0.1 deg */
 static int16_t s_yaw_deg;     /* 1 deg */
 static uint8_t s_pid[9];      /* R(P,I,D), P(P,I,D), Y(P,I,D) */
 static uint8_t s_vtx_band;    /* 1..5: A,B,E,F,R */
 static uint8_t s_vtx_ch;      /* 1..8 */
-static uint8_t s_vtx_pwr;     /* 1..4: 25,100,200,400mW */
-static int s_cursor;
-static bool s_editing;
-static uint32_t s_last_poll_ms;
-static uint32_t s_rx_frames;
+static uint8_t s_vtx_pwr;     /* 1..5: 25,100,200,400,800mW */
+static uint8_t s_preset_idx;
+static int s_msp_cursor;
+static bool s_msp_editing;
+static bool s_msp_hold_latched;
+static uint32_t s_msp_last_poll_ms;
+static uint32_t s_msp_rx_frames;
 
 static void msp_send_req(uint8_t cmd, const uint8_t *payload, uint8_t size) {
     uint8_t buf[MSP_MAX_PAYLOAD + 8];
@@ -131,7 +134,7 @@ static void on_msp_save_confirm(bool confirmed) {
     if (confirmed) {
         msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
         hal_buzzer_tone(2000, 80);
-        ui_toast_show("SAVED", 1200);
+        ui_toast_show("EEPROM SAVED", 1200);
     }
 }
 
@@ -143,9 +146,40 @@ static void on_msp_reboot_confirm(bool confirmed) {
     }
 }
 
+bool app_msp_apply_preset(size_t preset_idx) {
+    const fpv_rate_preset_t *p = fpv_rate_preset_get(preset_idx);
+    if (!p) {
+        return false;
+    }
+    s_preset_idx = (uint8_t)preset_idx;
+    /* Roll PID */
+    s_pid[0] = p->pid_p;
+    s_pid[1] = p->pid_i;
+    s_pid[2] = p->pid_d;
+    /* Pitch PID (+2 P, +4 I, +2 D typical quad balance) */
+    s_pid[3] = (uint8_t)((p->pid_p + 2U <= 200U) ? (p->pid_p + 2U) : 200U);
+    s_pid[4] = (uint8_t)((p->pid_i + 4U <= 200U) ? (p->pid_i + 4U) : 200U);
+    s_pid[5] = (uint8_t)((p->pid_d + 2U <= 200U) ? (p->pid_d + 2U) : 200U);
+    /* Yaw PID */
+    s_pid[6] = p->pid_p;
+    s_pid[7] = p->pid_i;
+    s_pid[8] = 0U;
+    msp_send_req(MSP_CMD_SET_PID, s_pid, 9U);
+    return true;
+}
+
+uint8_t app_msp_get_preset_idx(void) {
+    return s_preset_idx;
+}
+
+void app_msp_get_pid(uint8_t out_pid[9]) {
+    if (!out_pid) return;
+    memcpy(out_pid, s_pid, 9U);
+}
+
 void app_msp_init(void) {
-    msp_parser_init(&s_parser);
-    s_view = MSP_VIEW_ATTITUDE;
+    msp_parser_init(&s_msp_parser_app);
+    s_msp_view = MSP_VIEW_ATTITUDE;
     s_roll_ddeg = 0;
     s_pitch_ddeg = 0;
     s_yaw_deg = 0;
@@ -155,21 +189,25 @@ void app_msp_init(void) {
     s_vtx_band = 5; /* Raceband */
     s_vtx_ch = 1;
     s_vtx_pwr = 2;  /* 100mW */
-    s_cursor = 0;
-    s_editing = false;
-    s_last_poll_ms = 0;
-    s_rx_frames = 0;
+    s_preset_idx = 1; /* Freestyle default */
+    s_msp_cursor = 0;
+    s_msp_editing = false;
+    s_msp_hold_latched = false;
+    s_msp_last_poll_ms = 0;
+    s_msp_rx_frames = 0;
 }
 
 void app_msp_enter(void) {
-    s_cursor = 0;
-    s_editing = false;
+    s_msp_view = MSP_VIEW_ATTITUDE;
+    s_msp_cursor = 0;
+    s_msp_editing = false;
+    s_msp_hold_latched = false;
     msp_send_req(MSP_CMD_PID, NULL, 0);
     msp_send_req(MSP_CMD_VTX_CONFIG, NULL, 0);
 }
 
 static void msp_handle_frame(const msp_frame_t *f) {
-    s_rx_frames++;
+    s_msp_rx_frames++;
     if (f->cmd == MSP_CMD_ATTITUDE && f->size >= 6U) {
         s_roll_ddeg  = (int16_t)((uint16_t)f->payload[0] | ((uint16_t)f->payload[1] << 8));
         s_pitch_ddeg = (int16_t)((uint16_t)f->payload[2] | ((uint16_t)f->payload[3] << 8));
@@ -179,7 +217,7 @@ static void msp_handle_frame(const msp_frame_t *f) {
     } else if (f->cmd == MSP_CMD_VTX_CONFIG && f->size >= 4U) {
         s_vtx_band = (f->payload[1] >= 1U && f->payload[1] <= 5U) ? f->payload[1] : 5U;
         s_vtx_ch   = (f->payload[2] >= 1U && f->payload[2] <= 8U) ? f->payload[2] : 1U;
-        s_vtx_pwr  = (f->payload[3] >= 1U && f->payload[3] <= 4U) ? f->payload[3] : 1U;
+        s_vtx_pwr  = (f->payload[3] >= 1U && f->payload[3] <= 5U) ? f->payload[3] : 1U;
     }
 }
 
@@ -188,60 +226,87 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     uint8_t rx[64];
     size_t n, i;
     msp_frame_t frame;
+    uint32_t ent_held = hal_btn_held_ms(HAL_BTN_ENTER);
 
     (void)back;
 
-    if ((now_ms - s_last_poll_ms) >= 100U) {
-        s_last_poll_ms = now_ms;
+    if (!hal_btn_is_down(HAL_BTN_ENTER)) {
+        s_msp_hold_latched = false;
+    }
+
+    if ((now_ms - s_msp_last_poll_ms) >= 100U) {
+        s_msp_last_poll_ms = now_ms;
         msp_send_req(MSP_CMD_ATTITUDE, NULL, 0);
     }
 
     n = hal_msp_read(rx, sizeof(rx));
     for (i = 0; i < n; i++) {
-        if (msp_parse_byte(&s_parser, rx[i], &frame)) {
+        if (msp_parse_byte(&s_msp_parser_app, rx[i], &frame)) {
             msp_handle_frame(&frame);
         }
     }
 
-    if (s_view == MSP_VIEW_ATTITUDE) {
-        if (down == HAL_EVT_PRESS) { s_view = MSP_VIEW_PID; s_cursor = 0; s_editing = false; }
-        else if (up == HAL_EVT_PRESS) { s_view = MSP_VIEW_SAVE; s_cursor = 0; s_editing = false; }
+    if (s_msp_view == MSP_VIEW_ATTITUDE) {
+        if (down == HAL_EVT_PRESS) { s_msp_view = MSP_VIEW_PID; s_msp_cursor = 0; s_msp_editing = false; }
+        else if (up == HAL_EVT_PRESS) { s_msp_view = MSP_VIEW_SAVE; s_msp_cursor = 0; s_msp_editing = false; }
         else if (enter == HAL_EVT_PRESS) {
             msp_send_req(MSP_CMD_PID, NULL, 0);
             msp_send_req(MSP_CMD_VTX_CONFIG, NULL, 0);
             ui_toast_show("MSP SYNCED", 900);
         }
-    } else if (s_view == MSP_VIEW_PID) {
-        if (s_editing) {
-            if (up == HAL_EVT_PRESS && s_pid[s_cursor] < 200U) { s_pid[s_cursor]++; }
-            if (down == HAL_EVT_PRESS && s_pid[s_cursor] > 0U) { s_pid[s_cursor]--; }
+    } else if (s_msp_view == MSP_VIEW_PID) {
+        if (s_msp_editing) {
+            if (up == HAL_EVT_PRESS && s_pid[s_msp_cursor] < 200U) { s_pid[s_msp_cursor]++; }
+            if (down == HAL_EVT_PRESS && s_pid[s_msp_cursor] > 0U) { s_pid[s_msp_cursor]--; }
             if (enter == HAL_EVT_PRESS) {
-                s_editing = false;
+                s_msp_editing = false;
                 msp_send_req(MSP_CMD_SET_PID, s_pid, 9U);
                 ui_toast_show("PID SENT", 800);
             }
         } else {
             if (down == HAL_EVT_PRESS) {
-                if (s_cursor < 8) { s_cursor++; }
-                else { s_view = MSP_VIEW_VTX; s_cursor = 0; }
+                if (s_msp_cursor < 8) { s_msp_cursor++; }
+                else { s_msp_view = MSP_VIEW_PRESETS; s_msp_cursor = (int)s_preset_idx; }
             } else if (up == HAL_EVT_PRESS) {
-                if (s_cursor > 0) { s_cursor--; }
-                else { s_view = MSP_VIEW_ATTITUDE; s_cursor = 0; }
+                if (s_msp_cursor > 0) { s_msp_cursor--; }
+                else { s_msp_view = MSP_VIEW_ATTITUDE; s_msp_cursor = 0; }
             } else if (enter == HAL_EVT_PRESS) {
-                s_editing = true;
+                s_msp_editing = true;
             }
         }
-    } else if (s_view == MSP_VIEW_VTX) {
-        if (s_editing) {
-            if (s_cursor == 0) {
+    } else if (s_msp_view == MSP_VIEW_PRESETS) {
+        int cnt = (int)fpv_rate_preset_count();
+        if (down == HAL_EVT_PRESS) {
+            if (s_msp_cursor + 1 < cnt) {
+                s_msp_cursor++;
+            } else {
+                s_msp_view = MSP_VIEW_VTX;
+                s_msp_cursor = 0;
+            }
+        } else if (up == HAL_EVT_PRESS) {
+            if (s_msp_cursor > 0) {
+                s_msp_cursor--;
+            } else {
+                s_msp_view = MSP_VIEW_PID;
+                s_msp_cursor = 8;
+            }
+        } else if (enter == HAL_EVT_PRESS) {
+            if (app_msp_apply_preset((size_t)s_msp_cursor)) {
+                hal_buzzer_tone(2150, 35);
+                ui_toast_show("PRESET APPLIED", 900);
+            }
+        }
+    } else if (s_msp_view == MSP_VIEW_VTX) {
+        if (s_msp_editing) {
+            if (s_msp_cursor == 0) {
                 if (up == HAL_EVT_PRESS) s_vtx_band = (uint8_t)((s_vtx_band % 5U) + 1U);
                 if (down == HAL_EVT_PRESS) s_vtx_band = (uint8_t)((s_vtx_band == 1U) ? 5U : (s_vtx_band - 1U));
-            } else if (s_cursor == 1) {
+            } else if (s_msp_cursor == 1) {
                 if (up == HAL_EVT_PRESS) s_vtx_ch = (uint8_t)((s_vtx_ch % 8U) + 1U);
                 if (down == HAL_EVT_PRESS) s_vtx_ch = (uint8_t)((s_vtx_ch == 1U) ? 8U : (s_vtx_ch - 1U));
             } else {
-                if (up == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr % 4U) + 1U);
-                if (down == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr == 1U) ? 4U : (s_vtx_pwr - 1U));
+                if (up == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr % 5U) + 1U);
+                if (down == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr == 1U) ? 5U : (s_vtx_pwr - 1U));
             }
             if (enter == HAL_EVT_PRESS) {
                 uint8_t cfg[4];
@@ -250,29 +315,41 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                 cfg[2] = s_vtx_pwr;
                 cfg[3] = 0U;
                 msp_send_req(MSP_CMD_SET_VTX_CONFIG, cfg, 4U);
-                s_editing = false;
+                s_msp_editing = false;
                 ui_toast_show("VTX UPDATED", 900);
             }
         } else {
             if (down == HAL_EVT_PRESS) {
-                if (s_cursor < 2) s_cursor++;
-                else { s_view = MSP_VIEW_SAVE; s_cursor = 0; }
+                if (s_msp_cursor < 2) s_msp_cursor++;
+                else { s_msp_view = MSP_VIEW_SAVE; s_msp_cursor = 0; }
             } else if (up == HAL_EVT_PRESS) {
-                if (s_cursor > 0) s_cursor--;
-                else { s_view = MSP_VIEW_PID; s_cursor = 8; }
+                if (s_msp_cursor > 0) s_msp_cursor--;
+                else {
+                    s_msp_view = MSP_VIEW_PRESETS;
+                    s_msp_cursor = (int)fpv_rate_preset_count() - 1;
+                }
             } else if (enter == HAL_EVT_PRESS) {
-                s_editing = true;
+                s_msp_editing = true;
             }
         }
-    } else if (s_view == MSP_VIEW_SAVE) {
+    } else if (s_msp_view == MSP_VIEW_SAVE) {
+        if (ent_held >= 1200U && !s_msp_hold_latched) {
+            s_msp_hold_latched = true;
+            if (s_msp_cursor == 0) {
+                on_msp_save_confirm(true);
+            } else {
+                on_msp_reboot_confirm(true);
+            }
+            return;
+        }
         if (down == HAL_EVT_PRESS) {
-            if (s_cursor < 1) s_cursor++;
-            else { s_view = MSP_VIEW_ATTITUDE; s_cursor = 0; }
+            if (s_msp_cursor < 1) s_msp_cursor++;
+            else { s_msp_view = MSP_VIEW_ATTITUDE; s_msp_cursor = 0; }
         } else if (up == HAL_EVT_PRESS) {
-            if (s_cursor > 0) s_cursor--;
-            else { s_view = MSP_VIEW_VTX; s_cursor = 2; }
+            if (s_msp_cursor > 0) s_msp_cursor--;
+            else { s_msp_view = MSP_VIEW_VTX; s_msp_cursor = 2; }
         } else if (enter == HAL_EVT_PRESS) {
-            if (s_cursor == 0) {
+            if (s_msp_cursor == 0) {
                 ui_modal_open("EEPROM SAVE", "Write FC config?", on_msp_save_confirm);
             } else {
                 ui_modal_open("FC REBOOT", "Reboot flightctl?", on_msp_reboot_confirm);
@@ -282,60 +359,84 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
 }
 
 void app_msp_render(gfx_t *g, uint32_t now_ms) {
-    static const char kBands[] = " ABEFR";
-    static const uint16_t kPwrMw[5] = {0, 25, 100, 200, 400};
     (void)now_ms;
 
-    if (s_view == MSP_VIEW_ATTITUDE) {
-        gfx_draw_str(g, 2, 12, "MSP ATT");
-        gfx_printf(g, 2, 22, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
-        gfx_printf(g, 2, 32, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
-        gfx_printf(g, 2, 42, "Y:%4d", s_yaw_deg);
-        gfx_printf(g, 2, 54, "RX:%lu", (unsigned long)s_rx_frames);
+    if (s_msp_view == MSP_VIEW_ATTITUDE) {
+        gfx_draw_badge(g, 2, 11, "HORIZON", false);
+        gfx_printf(g, 2, 23, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
+        gfx_printf(g, 2, 33, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
+        gfx_printf(g, 2, 43, "Y:%4d", s_yaw_deg);
 
         /* Commercial 2D Artificial Horizon with pitch ladder & roll bank */
-        gfx_horizon(g, 66, 12, 60, 42, s_roll_ddeg, s_pitch_ddeg);
-        gfx_draw_str(g, 68, 56, "DN:PID E:S");
-    } else if (s_view == MSP_VIEW_PID) {
+        gfx_horizon(g, 66, 11, 60, 42, s_roll_ddeg, s_pitch_ddeg);
+        gfx_draw_context_strip(g, "DN:PID", "ENT:SYNC");
+    } else if (s_msp_view == MSP_VIEW_PID) {
         static const char *kAxis[3] = {"ROL", "PIT", "YAW"};
         int r;
-        gfx_draw_str(g, 2, 12, s_editing ? "MSP PID [EDIT]" : "MSP PID TUNER");
-        gfx_draw_str(g, 28, 22, "P    I    D");
+        gfx_draw_str(g, 2, 11, s_msp_editing ? "PID [EDIT]" : "PID TUNER");
+        gfx_draw_str(g, 28, 20, "P    I    D");
         for (r = 0; r < 3; r++) {
-            int y = 31 + r * 10;
+            int y = 29 + r * 9;
             int c;
             gfx_draw_str(g, 2, y, kAxis[r]);
             for (c = 0; c < 3; c++) {
                 int idx = r * 3 + c;
                 int x = 24 + c * 32;
-                if (idx == s_cursor) {
+                if (idx == s_msp_cursor) {
                     gfx_printf_inv(g, x, y, "%3u", (unsigned)s_pid[idx]);
                 } else {
                     gfx_printf(g, x, y, "%3u", (unsigned)s_pid[idx]);
                 }
             }
         }
-    } else if (s_view == MSP_VIEW_VTX) {
-        char band_c = (s_vtx_band >= 1U && s_vtx_band <= 5U) ? kBands[s_vtx_band] : 'R';
-        uint16_t pwr = (s_vtx_pwr >= 1U && s_vtx_pwr <= 4U) ? kPwrMw[s_vtx_pwr] : 25U;
-        gfx_draw_str(g, 2, 12, s_editing ? "MSP VTX [EDIT]" : "MSP VTX CONFIG");
+        gfx_draw_context_strip(g, s_msp_editing ? "U/D:VAL" : "U/D:CELL", s_msp_editing ? "ENT:SEND" : "ENT:EDIT");
+    } else if (s_msp_view == MSP_VIEW_PRESETS) {
+        const fpv_rate_preset_t *p = fpv_rate_preset_get((size_t)s_msp_cursor);
+        gfx_draw_str(g, 2, 11, "RATE/PID PRESET");
+        if (p) {
+            bool active = (s_msp_cursor == (int)s_preset_idx);
+            gfx_draw_badge(g, 2, 21, p->name, true);
+            if (active) {
+                gfx_draw_badge(g, 74, 21, "ACTIVE", false);
+            }
+            gfx_printf(g, 2, 33, "MAX:%3ud/s EXP:%2u", (unsigned)p->max_deg_s, (unsigned)p->expo);
+            gfx_printf(g, 2, 43, "PID:%2u/%2u/%2u RC:%3u",
+                       (unsigned)p->pid_p, (unsigned)p->pid_i,
+                       (unsigned)p->pid_d, (unsigned)p->rc_rate);
+        }
+        gfx_draw_context_strip(g, "U/D:NEXT", "ENT:APPLY");
+    } else if (s_msp_view == MSP_VIEW_VTX) {
+        uint16_t freq = vtx_band_freq_mhz(s_vtx_band, s_vtx_ch);
+        gfx_printf(g, 2, 11, "%s %uMHz",
+                   s_msp_editing ? "VTX [ED]" : "MSP VTX ",
+                   (unsigned)freq);
 
-        if (s_cursor == 0) gfx_printf_inv(g, 4, 24, "BAND : %c      ", band_c);
-        else               gfx_printf(g, 4, 24,     "BAND : %c", band_c);
+        if (s_msp_cursor == 0) gfx_printf_inv(g, 4, 22, "BAND : %s (%-8s)", vtx_band_label(s_vtx_band), vtx_band_name(s_vtx_band));
+        else                   gfx_printf(g, 4, 22,     "BAND : %s (%s)", vtx_band_label(s_vtx_band), vtx_band_name(s_vtx_band));
 
-        if (s_cursor == 1) gfx_printf_inv(g, 4, 35, "CHAN : %u      ", (unsigned)s_vtx_ch);
-        else               gfx_printf(g, 4, 35,     "CHAN : %u", (unsigned)s_vtx_ch);
+        if (s_msp_cursor == 1) gfx_printf_inv(g, 4, 33, "CHAN : CH%u         ", (unsigned)s_vtx_ch);
+        else                   gfx_printf(g, 4, 33,     "CHAN : CH%u", (unsigned)s_vtx_ch);
 
-        if (s_cursor == 2) gfx_printf_inv(g, 4, 46, "POWER: %umW   ", (unsigned)pwr);
-        else               gfx_printf(g, 4, 46,     "POWER: %umW", (unsigned)pwr);
+        if (s_msp_cursor == 2) gfx_printf_inv(g, 4, 44, "POWER: %-6s      ", vtx_power_label(s_vtx_pwr));
+        else                   gfx_printf(g, 4, 44,     "POWER: %s", vtx_power_label(s_vtx_pwr));
+
+        gfx_draw_context_strip(g, s_msp_editing ? "U/D:VAL" : "U/D:ROW", s_msp_editing ? "ENT:SET" : "ENT:EDIT");
     } else {
-        gfx_draw_str(g, 2, 12, "MSP SAVE / REBOOT");
-        if (s_cursor == 0) gfx_draw_str_inv(g, 4, 26, "> SAVE TO EEPROM  ");
-        else               gfx_draw_str(g, 4, 26,     "  SAVE TO EEPROM  ");
+        gfx_draw_str(g, 2, 11, "FC SAVE / REBOOT");
+        if (s_msp_cursor == 0) {
+            gfx_fill_round_rect(g, 2, 23, 124, 10, true);
+            gfx_draw_str_inv(g, 6, 25, "> SAVE TO EEPROM");
+        } else {
+            gfx_draw_str(g, 6, 25, "  SAVE TO EEPROM");
+        }
 
-        if (s_cursor == 1) gfx_draw_str_inv(g, 4, 38, "> REBOOT FLIGHTCTL");
-        else               gfx_draw_str(g, 4, 38,     "  REBOOT FLIGHTCTL");
+        if (s_msp_cursor == 1) {
+            gfx_fill_round_rect(g, 2, 36, 124, 10, true);
+            gfx_draw_str_inv(g, 6, 38, "> REBOOT FLIGHTCTL");
+        } else {
+            gfx_draw_str(g, 6, 38, "  REBOOT FLIGHTCTL");
+        }
 
-        gfx_draw_str(g, 4, 53, "ENT:CONFIRM  UP/DN");
+        gfx_draw_context_strip(g, "ENT:ASK", "HLD:EXEC");
     }
 }

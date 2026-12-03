@@ -172,14 +172,16 @@ void app_pwm_render(gfx_t *g, uint32_t now_ms) {
         int pct = (int)((held * 100U) / PWM_ARM_HOLD_MS);
         if (pct > 100) pct = 100;
 
-        gfx_printf(g, 2, 12, "SAFE/DISARMED %3uHz", (unsigned)s_freq_hz);
+        gfx_draw_badge(g, 2, 11, "SAFE/DISARMED", false);
+        gfx_printf(g, 92, 12, "%3uHz", (unsigned)s_freq_hz);
         gfx_printf(g, 2, 23, "MODE:%s CLAMP 900-2100", kModeStr[s_mode]);
-        gfx_draw_str(g, 2, 35, "HOLD ENTER 1.5s TO ARM");
-        gfx_progress_bar(g, 2, 46, 124, 10, pct);
+        gfx_draw_str(g, 2, 34, "HOLD ENTER 1.5s TO ARM");
+        gfx_progress_bar_ticks(g, 2, 44, 124, 9, pct, 4);
+        gfx_draw_context_strip(g, "UP:HZ DN:MD", "HLD:ARM");
     } else {
         gfx_printf_inv(g, 2, 11, " ARMED %s %3uHz %4u ",
                        kModeStr[s_mode], (unsigned)s_freq_hz, (unsigned)s_pulse_us);
-        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, (int32_t)PWM_MIN_US, (int32_t)PWM_MAX_US, false, "u");
-        gfx_draw_str(g, 2, 56, "UP/DN:US HLD:SAFE BK");
+        gfx_wave_draw(g, &s_pwm_wave, 2, 21, 124, 32, (int32_t)PWM_MIN_US, (int32_t)PWM_MAX_US, false, "u");
+        gfx_draw_context_strip(g, "U/D:US HLD:DIS", "BK:SAFE");
     }
 }

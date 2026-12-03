@@ -13,28 +13,32 @@
 #define OLED_DRAW_W     (HAL_DISPLAY_W * OLED_SCALE)
 #define OLED_DRAW_H     (HAL_DISPLAY_H * OLED_SCALE)
 #define BEZEL_PAD_X     36
-#define BEZEL_PAD_TOP   44
-#define BTN_AREA_H      112
+#define BEZEL_PAD_TOP   56
+#define BTN_AREA_H      128
 #define WIN_CLIENT_W    (OLED_DRAW_W + BEZEL_PAD_X * 2)
 #define WIN_CLIENT_H    (BEZEL_PAD_TOP + OLED_DRAW_H + BTN_AREA_H)
+#define UI_BTN_COUNT    5 /* UP, DOWN, ENTER, BACK, HOLD ENTER */
 
 typedef struct {
     RECT rc;
     const char *label;
-    hal_btn_id_t id;
+    const char *sublabel;
+    int action_id; /* 0..3 = HAL_BTN_*, 4 = auto HOLD ENTER */
 } ui_btn_t;
 
-static ui_btn_t s_ui_btns[HAL_BTN_COUNT];
+static ui_btn_t s_ui_btns[UI_BTN_COUNT];
 static uint32_t s_rgb_pixels[HAL_DISPLAY_W * HAL_DISPLAY_H];
 static bool s_key_down[HAL_BTN_COUNT];
 static bool s_mouse_down[HAL_BTN_COUNT];
 static bool s_btn_state[HAL_BTN_COUNT];
 static uint32_t s_btn_press_start[HAL_BTN_COUNT];
+static uint32_t s_btn_last_repeat[HAL_BTN_COUNT];
 static bool s_btn_hold_fired[HAL_BTN_COUNT];
 static hal_btn_event_t s_btn_evt[HAL_BTN_COUNT];
 static LARGE_INTEGER s_qpc_freq;
 static LARGE_INTEGER s_qpc_t0;
 static int s_mouse_btn_idx = -1;
+static uint32_t s_auto_hold_until_ms = 0U;
 
 /* Live OLED / audio hardware mirror state */
 static uint8_t s_oled_contrast = 200U;
@@ -69,7 +73,7 @@ void hal_display_flush(const uint8_t *fb) {
             bool on = (fb[page * HAL_DISPLAY_W + x] & mask) != 0;
             int dst_x = s_oled_flipped ? (HAL_DISPLAY_W - 1 - x) : x;
             int dst_y = s_oled_flipped ? (HAL_DISPLAY_H - 1 - y) : y;
-            uint32_t base_col = on ? ((y < 10) ? 0x00FFD84AU : 0x004CEEFFU) : 0x000A0D12U;
+            uint32_t base_col = on ? ((y < 10) ? 0x00FFD84AU : 0x004CEEFFU) : 0x00080B10U;
             uint32_t col = on ? scale_rgb_contrast(base_col, s_oled_contrast) : base_col;
             s_rgb_pixels[dst_y * HAL_DISPLAY_W + dst_x] = col;
         }
@@ -125,53 +129,60 @@ uint8_t hal_self_test(void) {
     return (uint8_t)(HAL_SELFTEST_OLED | HAL_SELFTEST_ADC | HAL_SELFTEST_UART | HAL_SELFTEST_PWM);
 }
 
-bool hal_nv_load_settings(hal_settings_t *out) {
-    return mock_drone_load_settings(out);
-}
-
-void hal_nv_save_settings(const hal_settings_t *in) {
-    mock_drone_save_settings(in);
-}
-
-bool hal_prefs_load_u32(const char *key, uint32_t *out_val) {
-    return mock_drone_prefs_load_u32(key, out_val);
-}
-
-bool hal_prefs_save_u32(const char *key, uint32_t val) {
-    return mock_drone_prefs_save_u32(key, val);
-}
+bool hal_nv_load_settings(hal_settings_t *out) { return mock_drone_load_settings(out); }
+void hal_nv_save_settings(const hal_settings_t *in) { mock_drone_save_settings(in); }
+bool hal_prefs_load_u32(const char *key, uint32_t *out_val) { return mock_drone_prefs_load_u32(key, out_val); }
+bool hal_prefs_save_u32(const char *key, uint32_t val) { return mock_drone_prefs_save_u32(key, val); }
 
 static void update_buttons(void) {
     uint32_t now = sim_now_ms();
     int i;
+    bool auto_hold_active = (s_auto_hold_until_ms != 0U && now < s_auto_hold_until_ms);
+    if (!auto_hold_active) {
+        s_auto_hold_until_ms = 0U;
+    }
+
     for (i = 0; i < HAL_BTN_COUNT; i++) {
-        bool pressed = s_key_down[i] || s_mouse_down[i];
+        bool pressed = s_key_down[i] || s_mouse_down[i] ||
+                       (i == HAL_BTN_ENTER && auto_hold_active);
         if (pressed != s_btn_state[i]) {
             s_btn_state[i] = pressed;
             if (pressed) {
                 s_btn_press_start[i] = now;
+                s_btn_last_repeat[i] = now;
                 s_btn_hold_fired[i] = false;
                 s_btn_evt[i] = HAL_EVT_PRESS;
             }
-        } else if (pressed && !s_btn_hold_fired[i] && (now - s_btn_press_start[i]) >= 600U) {
-            s_btn_hold_fired[i] = true;
-            s_btn_evt[i] = HAL_EVT_HOLD;
+        } else if (pressed) {
+            uint32_t held = now - s_btn_press_start[i];
+            if ((i == HAL_BTN_UP || i == HAL_BTN_DOWN) && held >= 400U) {
+                uint32_t interval = (held >= 1000U) ? 60U : 120U;
+                if ((now - s_btn_last_repeat[i]) >= interval) {
+                    s_btn_last_repeat[i] = now;
+                    s_btn_evt[i] = HAL_EVT_PRESS;
+                }
+            } else if (!s_btn_hold_fired[i] && held >= 600U) {
+                s_btn_hold_fired[i] = true;
+                s_btn_evt[i] = HAL_EVT_HOLD;
+            }
         }
     }
 }
 
 static void init_layout(void) {
     int y = BEZEL_PAD_TOP + OLED_DRAW_H + 22;
-    int bw = 148;
-    int bh = 44;
-    int gap = 24;
-    int total_w = bw * 4 + gap * 3;
+    int bw = 136;
+    int bh = 48;
+    int gap = 16;
+    int total_w = bw * UI_BTN_COUNT + gap * (UI_BTN_COUNT - 1);
     int x0 = (WIN_CLIENT_W - total_w) / 2;
-    static const char *kLabels[4] = { "UP (Up)", "DOWN (Dn)", "ENTER (Ent)", "BACK (Bksp)" };
+    static const char *kLabels[UI_BTN_COUNT]    = { "UP",   "DOWN", "ENTER", "BACK", "HOLD ENT" };
+    static const char *kSubLabels[UI_BTN_COUNT] = { "[Up]", "[Dn]", "[Ent]", "[Esc]", "[1.6s]"  };
     int i;
-    for (i = 0; i < 4; i++) {
-        s_ui_btns[i].id = (hal_btn_id_t)i;
+    for (i = 0; i < UI_BTN_COUNT; i++) {
+        s_ui_btns[i].action_id = i;
         s_ui_btns[i].label = kLabels[i];
+        s_ui_btns[i].sublabel = kSubLabels[i];
         s_ui_btns[i].rc.left = x0 + i * (bw + gap);
         s_ui_btns[i].rc.top = y;
         s_ui_btns[i].rc.right = s_ui_btns[i].rc.left + bw;
@@ -179,32 +190,70 @@ static void init_layout(void) {
     }
 }
 
+static void draw_pill(HDC hdc, int x, int y, int w, int h, COLORREF fill, COLORREF border,
+                      COLORREF txt_col, const char *text) {
+    HBRUSH br = CreateSolidBrush(fill);
+    HPEN pen = CreatePen(PS_SOLID, 1, border);
+    RECT rc = { x, y, x + w, y + h };
+    HGDIOBJ old_br = SelectObject(hdc, br);
+    HGDIOBJ old_pen = SelectObject(hdc, pen);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 8, 8);
+    SetTextColor(hdc, txt_col);
+    DrawTextA(hdc, text, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, old_br);
+    SelectObject(hdc, old_pen);
+    DeleteObject(br);
+    DeleteObject(pen);
+}
+
 static void draw_window(HDC hdc) {
     RECT full = { 0, 0, WIN_CLIENT_W, WIN_CLIENT_H };
-    HBRUSH bg = CreateSolidBrush(RGB(22, 25, 31));
-    HBRUSH bezel = CreateSolidBrush(RGB(12, 14, 18));
-    HPEN border = CreatePen(PS_SOLID, 2, RGB(58, 66, 80));
+    HBRUSH bg = CreateSolidBrush(RGB(14, 17, 23));
+    HBRUSH bezel = CreateSolidBrush(RGB(7, 9, 13));
+    HPEN border = CreatePen(PS_SOLID, 2, RGB(50, 74, 102));
+    HPEN inner_glow = CreatePen(PS_SOLID, 1, RGB(26, 98, 122));
     BITMAPINFO bmi;
-    char hdr[128];
+    char pill_buf[32];
     int i;
+    bool pwm_armed = mock_drone_get_pwm_enabled();
+    bool is_fault = (mock_drone_get_scenario() != MOCK_SCEN_NOMINAL);
 
     FillRect(hdc, &full, bg);
-
-    /* Title header with live hardware state */
     SetBkMode(hdc, TRANSPARENT);
-    SetTextColor(hdc, RGB(180, 198, 220));
-    snprintf(hdr, sizeof(hdr),
-             "DUKE FPV OS v0.3  |  128x64 OLED (60 FPS)  |  BRT:%3u  FLIP:%s  BEEP:%s",
-             (unsigned)s_oled_contrast,
-             s_oled_flipped ? "180" : "0  ",
-             s_buzzer_muted ? "MUTE" : "ON  ");
-    TextOutA(hdc, BEZEL_PAD_X, 14, hdr, (int)strlen(hdr));
 
-    /* OLED bezel frame */
+    /* Top cockpit title + live mode/status pills */
+    SetTextColor(hdc, RGB(215, 232, 248));
+    TextOutA(hdc, BEZEL_PAD_X, 16, "DUKE FPV BENCH OS v0.4", 22);
+
+    snprintf(pill_buf, sizeof(pill_buf), "BRT:%u", (unsigned)s_oled_contrast);
+    draw_pill(hdc, 248, 12, 74, 22, RGB(24, 30, 40), RGB(54, 68, 88), RGB(175, 198, 220), pill_buf);
+
+    snprintf(pill_buf, sizeof(pill_buf), "FLIP:%s", s_oled_flipped ? "180" : "0");
+    draw_pill(hdc, 330, 12, 74, 22, RGB(24, 30, 40), RGB(54, 68, 88), RGB(175, 198, 220), pill_buf);
+
+    snprintf(pill_buf, sizeof(pill_buf), "BEEP:%s", s_buzzer_muted ? "MUTE" : "ON");
+    draw_pill(hdc, 412, 12, 82, 22, RGB(24, 30, 40), RGB(54, 68, 88), RGB(175, 198, 220), pill_buf);
+
+    snprintf(pill_buf, sizeof(pill_buf), "SCEN:%s", mock_drone_get_scenario_name());
+    draw_pill(hdc, 502, 12, 138, 22,
+              is_fault ? RGB(92, 30, 30) : RGB(22, 62, 46),
+              is_fault ? RGB(220, 80, 80) : RGB(60, 185, 125),
+              RGB(245, 248, 252), pill_buf);
+
+    snprintf(pill_buf, sizeof(pill_buf), "PWM:%s", pwm_armed ? "ARMED" : "SAFE");
+    draw_pill(hdc, 648, 12, 118, 22,
+              pwm_armed ? RGB(130, 42, 24) : RGB(24, 36, 48),
+              pwm_armed ? RGB(255, 128, 64) : RGB(70, 120, 160),
+              RGB(255, 255, 255), pill_buf);
+
+    /* Dark commercial OLED bezel with subtle cyan edge accent */
     SelectObject(hdc, bezel);
     SelectObject(hdc, border);
-    RoundRect(hdc, BEZEL_PAD_X - 8, BEZEL_PAD_TOP - 8,
-              BEZEL_PAD_X + OLED_DRAW_W + 8, BEZEL_PAD_TOP + OLED_DRAW_H + 8, 12, 12);
+    RoundRect(hdc, BEZEL_PAD_X - 10, BEZEL_PAD_TOP - 10,
+              BEZEL_PAD_X + OLED_DRAW_W + 10, BEZEL_PAD_TOP + OLED_DRAW_H + 10, 14, 14);
+    SelectObject(hdc, inner_glow);
+    RoundRect(hdc, BEZEL_PAD_X - 4, BEZEL_PAD_TOP - 4,
+              BEZEL_PAD_X + OLED_DRAW_W + 4, BEZEL_PAD_TOP + OLED_DRAW_H + 4, 8, 8);
 
     /* Blit 128x64 framebuffer scaled 6x */
     memset(&bmi, 0, sizeof(bmi));
@@ -220,23 +269,38 @@ static void draw_window(HDC hdc) {
                   0, 0, HAL_DISPLAY_W, HAL_DISPLAY_H,
                   s_rgb_pixels, &bmi, DIB_RGB_COLORS, SRCCOPY);
 
-    /* Draw 4 tactile buttons */
-    for (i = 0; i < HAL_BTN_COUNT; i++) {
-        bool down = s_btn_state[i];
-        HBRUSH bbrush = CreateSolidBrush(down ? RGB(52, 118, 190) : RGB(38, 44, 56));
+    /* Draw 5 tactile cockpit buttons (UP, DOWN, ENTER, BACK, HOLD ENTER) */
+    for (i = 0; i < UI_BTN_COUNT; i++) {
+        bool is_hold_btn = (i == 4);
+        bool down = is_hold_btn ? (s_auto_hold_until_ms != 0U) : s_btn_state[i];
+        COLORREF fill = down ? (is_hold_btn ? RGB(175, 82, 26) : RGB(40, 122, 198))
+                             : (is_hold_btn ? RGB(44, 34, 28) : RGB(28, 34, 44));
+        COLORREF pen_col = down ? RGB(120, 210, 255) : RGB(64, 78, 98);
+        HBRUSH bbrush = CreateSolidBrush(fill);
+        HPEN bpen = CreatePen(PS_SOLID, 1, pen_col);
         RECT rc = s_ui_btns[i].rc;
+        RECT top_rc = { rc.left, rc.top + 6, rc.right, rc.top + 26 };
+        RECT bot_rc = { rc.left, rc.top + 26, rc.right, rc.bottom - 4 };
+
         SelectObject(hdc, bbrush);
+        SelectObject(hdc, bpen);
         RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 10, 10);
-        SetTextColor(hdc, down ? RGB(255, 255, 255) : RGB(210, 220, 232));
-        DrawTextA(hdc, s_ui_btns[i].label, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SetTextColor(hdc, down ? RGB(255, 255, 255) : RGB(220, 232, 244));
+        DrawTextA(hdc, s_ui_btns[i].label, -1, &top_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SetTextColor(hdc, down ? RGB(220, 240, 255) : RGB(130, 150, 174));
+        DrawTextA(hdc, s_ui_btns[i].sublabel, -1, &bot_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
         DeleteObject(bbrush);
+        DeleteObject(bpen);
     }
 
     /* Footer hotkey legend */
-    SetTextColor(hdc, RGB(125, 138, 155));
-    TextOutA(hdc, BEZEL_PAD_X, WIN_CLIENT_H - 28,
-             "Hotkeys: [1-4] 1S/3S/4S/6S LiPo  [5] RSSI Fade  [6] Short-Circuit  [R] Reset", 76);
+    SetTextColor(hdc, RGB(128, 146, 168));
+    TextOutA(hdc, BEZEL_PAD_X, WIN_CLIENT_H - 36,
+             "Packs: [1-6] 1S..6S LiPo   Faults: [L] Low-Sag  [F] RSSI Fade  [S] Short  [I] I2C Fault  [M] FC Silent  [R] Reset", 114);
 
+    DeleteObject(inner_glow);
     DeleteObject(border);
     DeleteObject(bezel);
     DeleteObject(bg);
@@ -252,13 +316,32 @@ static void handle_key(WPARAM vk, bool down) {
     default: break;
     }
     if (down) {
-        if (vk == '1') { mock_drone_set_cells(1); ui_toast_show("MOCK: 1S LIPO", 800); }
-        else if (vk == '2') { mock_drone_set_cells(3); ui_toast_show("MOCK: 3S LIPO", 800); }
-        else if (vk == '3') { mock_drone_set_cells(4); ui_toast_show("MOCK: 4S LIPO", 800); }
-        else if (vk == '4') { mock_drone_set_cells(6); ui_toast_show("MOCK: 6S LIPO", 800); }
-        else if (vk == '5') { mock_drone_toggle_rssi_fade(); ui_toast_show("TOGGLE RSSI FADE", 800); }
-        else if (vk == '6') { mock_drone_toggle_short(); ui_toast_show("FAULT", 800); }
-        else if (vk == 'R') { mock_drone_reset(); os_init(); ui_toast_show("SIM RESET", 800); }
+        if (vk >= '1' && vk <= '6') {
+            uint8_t cells = (uint8_t)(vk - '0');
+            char msg[24];
+            mock_drone_set_cells(cells);
+            snprintf(msg, sizeof(msg), "PACK: %uS LIPO", (unsigned)cells);
+            ui_toast_show(msg, 800);
+        } else if (vk == 'F') {
+            mock_drone_toggle_rssi_fade();
+            ui_toast_show("TOGGLE RF FADE", 800);
+        } else if (vk == 'S') {
+            mock_drone_toggle_short();
+            ui_toast_show("TOGGLE SHORT", 800);
+        } else if (vk == 'L') {
+            mock_drone_toggle_sag_mode();
+            ui_toast_show("TOGGLE LOW SAG", 800);
+        } else if (vk == 'I') {
+            mock_drone_toggle_i2c_fault();
+            ui_toast_show("TOGGLE I2C FLT", 800);
+        } else if (vk == 'M') {
+            mock_drone_toggle_msp_enabled();
+            ui_toast_show("TOGGLE FC UART", 800);
+        } else if (vk == 'R') {
+            mock_drone_reset();
+            os_init();
+            ui_toast_show("SIM RESET", 800);
+        }
     }
 }
 
@@ -281,11 +364,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: {
         POINT pt = { (int)(short)LOWORD(lp), (int)(short)HIWORD(lp) };
         int i;
-        for (i = 0; i < HAL_BTN_COUNT; i++) {
+        for (i = 0; i < UI_BTN_COUNT; i++) {
             if (PtInRect(&s_ui_btns[i].rc, pt)) {
-                s_mouse_btn_idx = i;
-                s_mouse_down[i] = true;
-                SetCapture(hwnd);
+                if (i == 4) {
+                    /* Trigger 1.6s auto-hold on ENTER */
+                    s_auto_hold_until_ms = sim_now_ms() + 1600U;
+                } else {
+                    s_mouse_btn_idx = i;
+                    s_mouse_down[i] = true;
+                    SetCapture(hwnd);
+                }
                 break;
             }
         }
@@ -341,7 +429,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     RegisterClassA(&wc);
 
     AdjustWindowRect(&wr, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    hwnd = CreateWindowA(wc.lpszClassName, "duke-fpv-tool Simulator v0.3",
+    hwnd = CreateWindowA(wc.lpszClassName, "duke-fpv-tool Bench OS v0.4",
                          WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                          CW_USEDEFAULT, CW_USEDEFAULT,
                          wr.right - wr.left, wr.bottom - wr.top,

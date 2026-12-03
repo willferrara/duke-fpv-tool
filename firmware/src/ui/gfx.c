@@ -184,6 +184,36 @@ void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
     }
 }
 
+void gfx_round_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (w < 4 || h < 4) {
+        gfx_rect(g, x, y, w, h, on);
+        return;
+    }
+    gfx_hline(g, x + 1, y, w - 2, on);
+    gfx_hline(g, x + 1, y + h - 1, w - 2, on);
+    gfx_vline(g, x, y + 1, h - 2, on);
+    gfx_vline(g, x + w - 1, y + 1, h - 2, on);
+}
+
+void gfx_fill_round_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
+    int r;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (w < 4 || h < 4) {
+        gfx_fill_rect(g, x, y, w, h, on);
+        return;
+    }
+    gfx_hline(g, x + 1, y, w - 2, on);
+    for (r = 1; r < h - 1; r++) {
+        gfx_hline(g, x, y + r, w, on);
+    }
+    gfx_hline(g, x + 1, y + h - 1, w - 2, on);
+}
+
 void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on) {
     int x = r;
     int y = 0;
@@ -366,6 +396,26 @@ void gfx_wave_push(gfx_wave_t *w, int32_t val) {
     }
 }
 
+bool gfx_wave_stats(const gfx_wave_t *w, int32_t *out_min, int32_t *out_max) {
+    int n, start_idx, i;
+    int32_t lo, hi;
+    if (!w || w->count == 0U) {
+        return false;
+    }
+    n = (int)w->count;
+    start_idx = ((int)w->head - n + GFX_WAVE_CAP) % GFX_WAVE_CAP;
+    lo = w->samples[start_idx];
+    hi = lo;
+    for (i = 1; i < n; i++) {
+        int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (out_min) *out_min = lo;
+    if (out_max) *out_max = hi;
+    return true;
+}
+
 void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
                    int32_t min_v, int32_t max_v, bool auto_scale, const char *unit) {
     int plot_x = x;
@@ -494,7 +544,7 @@ void gfx_draw_toast(gfx_t *g, const char *msg) {
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    gfx_rect(g, x, y, w, h, true);
+    gfx_round_rect(g, x, y, w, h, true);
     if (w > 2 && h > 2) {
         int inner_w = w - 2;
         int fill_w = (inner_w * pct) / 100;
@@ -502,6 +552,49 @@ void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {
         if (fill_w > 0) {
             gfx_fill_rect(g, x + 1, y + 1, fill_w, h - 2, true);
         }
+    }
+}
+
+void gfx_progress_bar_ticks(gfx_t *g, int x, int y, int w, int h, int pct, int ticks) {
+    int t;
+    gfx_progress_bar(g, x, y, w, h, pct);
+    if (ticks <= 1 || w < 12 || h < 5) {
+        return;
+    }
+    for (t = 1; t < ticks; t++) {
+        int tx = x + 1 + ((w - 2) * t) / ticks;
+        bool filled = gfx_get_pixel(g, tx, y + h / 2);
+        gfx_set_pixel(g, tx, y + 1, !filled);
+        gfx_set_pixel(g, tx, y + h - 2, !filled);
+    }
+}
+
+void gfx_draw_badge(gfx_t *g, int x, int y, const char *text, bool inverted) {
+    int len, bw;
+    if (!text || text[0] == '\0') return;
+    len = (int)strlen(text);
+    bw = len * 6 + 5;
+    if (inverted) {
+        gfx_fill_round_rect(g, x, y, bw, 9, true);
+        gfx_draw_str_inv(g, x + 3, y + 1, text);
+    } else {
+        gfx_fill_round_rect(g, x, y, bw, 9, false);
+        gfx_round_rect(g, x, y, bw, 9, true);
+        gfx_draw_str(g, x + 3, y + 1, text);
+    }
+}
+
+void gfx_draw_context_strip(gfx_t *g, const char *left, const char *right) {
+    gfx_hline(g, 0, 55, HAL_DISPLAY_W, true);
+    gfx_fill_rect(g, 0, 56, HAL_DISPLAY_W, 8, false);
+    if (left && left[0] != '\0') {
+        gfx_draw_str(g, 2, 57, left);
+    }
+    if (right && right[0] != '\0') {
+        int rw = (int)strlen(right) * 6;
+        int rx = HAL_DISPLAY_W - rw - 1;
+        if (rx < 2) rx = 2;
+        gfx_draw_str(g, rx, 57, right);
     }
 }
 
@@ -571,4 +664,86 @@ void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     gfx_draw_str_inv(g, x, y, buf);
+}
+
+/* Crisp 7x9 large numeric/symbol font (row-major, 7 bits wide, bit 6 = left) */
+static const uint8_t s_digits7x9[10][9] = {
+    { 0x3E, 0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x3E }, /* 0 */
+    { 0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E }, /* 1 */
+    { 0x3E, 0x63, 0x03, 0x06, 0x1C, 0x30, 0x60, 0x63, 0x7F }, /* 2 */
+    { 0x3E, 0x63, 0x03, 0x06, 0x1C, 0x06, 0x03, 0x63, 0x3E }, /* 3 */
+    { 0x06, 0x0E, 0x1E, 0x36, 0x66, 0x7F, 0x06, 0x06, 0x06 }, /* 4 */
+    { 0x7F, 0x60, 0x60, 0x7E, 0x03, 0x03, 0x03, 0x63, 0x3E }, /* 5 */
+    { 0x3E, 0x63, 0x60, 0x7E, 0x63, 0x63, 0x63, 0x63, 0x3E }, /* 6 */
+    { 0x7F, 0x63, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x18, 0x18 }, /* 7 */
+    { 0x3E, 0x63, 0x63, 0x3E, 0x63, 0x63, 0x63, 0x63, 0x3E }, /* 8 */
+    { 0x3E, 0x63, 0x63, 0x63, 0x3F, 0x03, 0x03, 0x63, 0x3E }  /* 9 */
+};
+
+static void draw_glyph7x9(gfx_t *g, int x, int y, const uint8_t rows[9], bool fg) {
+    int r, c;
+    for (r = 0; r < 9; r++) {
+        uint8_t bits = rows[r];
+        for (c = 0; c < 7; c++) {
+            if (((bits >> (6 - c)) & 1U) != 0U) {
+                gfx_set_pixel(g, x + c, y + r, fg);
+            }
+        }
+    }
+}
+
+int gfx_draw_char_lg(gfx_t *g, int x, int y, char c, bool fg) {
+    static const uint8_t kPct[9]   = { 0x62, 0x64, 0x08, 0x10, 0x10, 0x20, 0x46, 0x06, 0x00 };
+    static const uint8_t kVolt[9]  = { 0x63, 0x63, 0x63, 0x63, 0x36, 0x36, 0x1C, 0x1C, 0x08 };
+    static const uint8_t kPlus[9]  = { 0x00, 0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00 };
+    static const uint8_t kMinus[9] = { 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t kS[9]     = { 0x3E, 0x63, 0x60, 0x3E, 0x07, 0x03, 0x03, 0x63, 0x3E };
+
+    if (c >= '0' && c <= '9') {
+        draw_glyph7x9(g, x, y, s_digits7x9[c - '0'], fg);
+        return 8;
+    }
+    if (c == '.') {
+        gfx_fill_rect(g, x, y + 7, 2, 2, fg);
+        return 4;
+    }
+    if (c == ':') {
+        gfx_fill_rect(g, x, y + 2, 2, 2, fg);
+        gfx_fill_rect(g, x, y + 6, 2, 2, fg);
+        return 4;
+    }
+    if (c == '%') {
+        draw_glyph7x9(g, x, y, kPct, fg);
+        return 8;
+    }
+    if (c == 'V' || c == 'v') {
+        draw_glyph7x9(g, x, y, kVolt, fg);
+        return 8;
+    }
+    if (c == 'S' || c == 's') {
+        draw_glyph7x9(g, x, y, kS, fg);
+        return 8;
+    }
+    if (c == '+') {
+        draw_glyph7x9(g, x, y, kPlus, fg);
+        return 8;
+    }
+    if (c == '-') {
+        draw_glyph7x9(g, x, y, kMinus, fg);
+        return 8;
+    }
+    if (c == ' ') {
+        return 4;
+    }
+    /* Fallback to 5x7 vertically aligned */
+    gfx_draw_char(g, x, y + 2, c, fg, false);
+    return 6;
+}
+
+void gfx_draw_num_lg(gfx_t *g, int x, int y, const char *s) {
+    int cx = x;
+    if (!s) return;
+    while (*s) {
+        cx += gfx_draw_char_lg(g, cx, y, *s++, true);
+    }
 }

@@ -2,6 +2,7 @@
 #define DUKE_FPV_PROFILES_MSP_CRSF_DEFS_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -66,6 +67,19 @@ const char *msp_cmd_name(uint16_t cmd_id);
 const char *crsf_frametype_name(uint8_t frame_type);
 uint16_t crsf_rf_mode_hz(uint8_t rf_mode);
 
+/* ==================== RF Link & Bench Health Grading (v0.4) ==================== */
+typedef enum {
+    LINK_GRADE_EXCELLENT = 0,
+    LINK_GRADE_GOOD      = 1,
+    LINK_GRADE_WEAK      = 2,
+    LINK_GRADE_LOST      = 3
+} link_grade_t;
+
+link_grade_t crsf_grade_link(uint8_t lq_pct, int8_t rssi_dbm, int8_t snr_db, bool active);
+const char *crsf_grade_label(link_grade_t grade);
+int crsf_link_margin_db(int8_t rssi_dbm, uint16_t pkt_rate_hz);
+const char *fpv_health_verdict(uint8_t score_pct, bool has_critical_fault);
+
 /* ==================== FPV Rate / PID Profile Presets ==================== */
 typedef struct {
     const char *name;
@@ -80,6 +94,7 @@ typedef struct {
 
 size_t fpv_rate_preset_count(void);
 const fpv_rate_preset_t *fpv_rate_preset_get(size_t index);
+const fpv_rate_preset_t *fpv_rate_preset_find(const char *name);
 
 #ifdef __cplusplus
 }

@@ -18,6 +18,9 @@ typedef struct {
 /* Lookup a known FPV/UAV I2C device by 7-bit address (returns NULL if unknown) */
 const i2c_device_entry_t *i2c_profile_lookup(uint8_t addr);
 
+/* Lookup a known FPV/UAV I2C device by chip name (e.g. "ICM42688", "VL53L1X") */
+const i2c_device_entry_t *i2c_profile_lookup_by_chip(const char *chip);
+
 /* Returns display name (e.g. "MPU6050 IMU") or "Unknown I2C" for unknown addresses */
 const char *i2c_profile_name(uint8_t addr);
 

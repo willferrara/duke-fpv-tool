@@ -215,6 +215,23 @@ static void test_gfx_primitives(void) {
     gfx_clear(&g);
     gfx_draw_toast(&g, "SAVED");
     CHECK(count_lit_pixels_gfx(&g) > 150, "gfx_draw_toast renders toast banner");
+
+    /* v0.4 7x9 large numeric font, rounded pill badges, ticked progress bar, wave stats */
+    gfx_clear(&g);
+    gfx_draw_num_lg(&g, 2, 4, "15.4V 100%");
+    CHECK(count_lit_pixels_gfx(&g) > 120, "gfx_draw_num_lg renders 7x9 hero numerals");
+
+    gfx_clear(&g);
+    gfx_draw_badge(&g, 4, 4, "GO", true);
+    gfx_progress_bar_ticks(&g, 4, 18, 100, 8, 75, 4);
+    gfx_draw_context_strip(&g, "ENT:SCAN", "BK:MENU");
+    CHECK(count_lit_pixels_gfx(&g) > 200, "v0.4 badges, ticked bar, and context strip render");
+
+    {
+        int32_t wmin = 0, wmax = 0;
+        CHECK(gfx_wave_stats(&wave, &wmin, &wmax) && wmin == 1000 && wmax == 1950,
+              "gfx_wave_stats computes exact ring-buffer min/max");
+    }
 }
 
 static void test_msp_protocol(void) {
@@ -304,15 +321,27 @@ static void test_lipo_math(void) {
     CHECK(lipo_storage_delta_mv(3800U) == 0, "LiPo 3.80V storage delta == 0mV");
     CHECK(lipo_storage_delta_mv(4200U) == 400, "LiPo 4.20V storage delta == +400mV");
     CHECK(lipo_soc_percent(4200U) == 100 && lipo_soc_percent(3300U) == 0, "LiPo SoC bounds 0..100%");
+    CHECK(strcmp(lipo_chem_label(4200U), "LiPo") == 0 &&
+          strcmp(lipo_chem_label(4350U), "LiHV") == 0,
+          "LiPo chemistry label distinguishes LiPo vs LiHV");
+    CHECK(strcmp(lipo_storage_action(0), "STOR OK") == 0 &&
+          strcmp(lipo_storage_action(200), "DISCHG") == 0 &&
+          strcmp(lipo_storage_action(-200), "CHARGE") == 0,
+          "LiPo storage action helper returns STOR OK / DISCHG / CHARGE");
     CHECK(strcmp(sniffer_identify_i2c(0x68), "MPU6050 IMU") == 0 &&
           strcmp(sniffer_identify_i2c(0x69), "BMI270 IMU") == 0 &&
+          strcmp(sniffer_identify_i2c(0x6A), "ICM42688 IMU") == 0 &&
+          strcmp(sniffer_identify_i2c(0x74), "MS5611 Baro") == 0 &&
+          strcmp(sniffer_identify_i2c(0x75), "SPL06 Baro") == 0 &&
           strcmp(sniffer_identify_i2c(0x76), "BMP280 Baro") == 0 &&
           strcmp(sniffer_identify_i2c(0x77), "DPS310 Baro") == 0 &&
+          strcmp(sniffer_identify_i2c(0x29), "VL53L1X ToF") == 0 &&
+          strcmp(sniffer_identify_i2c(0x41), "PCA9685 PWM") == 0 &&
           strcmp(sniffer_identify_i2c(0x0D), "QMC5883L Mag") == 0 &&
           strcmp(sniffer_identify_i2c(0x1E), "HMC5883L Mag") == 0 &&
           strcmp(sniffer_identify_i2c(0x40), "INA219 Curr") == 0 &&
           strcmp(sniffer_identify_i2c(0x3C), "SSD1306 OLED") == 0,
-          "I2C drone chip identification table");
+          "I2C drone chip identification table (v0.4 expanded sensors)");
 }
 
 static void test_profiles_and_guardrails(void) {
@@ -330,8 +359,11 @@ static void test_profiles_and_guardrails(void) {
     i2c_profile_format(0x42U, fmt, sizeof(fmt));
     CHECK(strcmp(fmt, "0x42 Unknown (0x42)") == 0,
           "i2c_profile_format formats unknown address cleanly");
-    CHECK(i2c_profile_count() >= 10U && i2c_profile_get(0U) != NULL,
-          "i2c_profile_count & i2c_profile_get expose profile table");
+    CHECK(i2c_profile_count() >= 15U && i2c_profile_get(0U) != NULL &&
+          i2c_profile_lookup_by_chip("ICM42688") != NULL &&
+          i2c_profile_lookup_by_chip("VL53L1X") != NULL &&
+          i2c_profile_lookup_by_chip("PCA9685") != NULL,
+          "i2c_profile_count (>=15) & lookup_by_chip resolve v0.4 sensors");
 
     /* 2. Modular MSP/CRSF protocol defs & rate presets */
     {
@@ -353,8 +385,19 @@ static void test_profiles_and_guardrails(void) {
           "MSP/CRSF name & RF rate lookup helpers");
     preset = fpv_rate_preset_get(1U);
     CHECK(fpv_rate_preset_count() >= 4U && preset != NULL &&
-          strcmp(preset->name, "Freestyle") == 0,
-          "FPV rate/PID presets table populated");
+          strcmp(preset->name, "Freestyle") == 0 &&
+          fpv_rate_preset_find("Race") != NULL &&
+          fpv_rate_preset_find("LongRange") != NULL,
+          "FPV rate/PID presets table & lookup populated");
+    CHECK(crsf_grade_link(100U, -55, 9, true) == LINK_GRADE_EXCELLENT &&
+          crsf_grade_link(62U, -98, -4, true) == LINK_GRADE_WEAK &&
+          crsf_grade_link(0U, -120, -10, false) == LINK_GRADE_LOST &&
+          crsf_link_margin_db(-58, 250U) == 50,
+          "CRSF link grading & RF sensitivity margin math");
+    CHECK(strcmp(fpv_health_verdict(100U, false), "GO") == 0 &&
+          strcmp(fpv_health_verdict(75U, false), "CAUTION") == 0 &&
+          strcmp(fpv_health_verdict(90U, true), "FAULT") == 0,
+          "FPV health verdict grades GO / CAUTION / FAULT");
 
     /* 3. Hardened PWM/ESC pulse clamping & disarm guardrails */
     CHECK(app_pwm_clamp_us(500) == PWM_MIN_US &&
@@ -398,24 +441,27 @@ static void test_ui_navigation(void) {
         CHECK(os_get_active_app() == APP_ID_TRIAGE, "Navigated to Field Triage app");
         CHECK(rep->bat_status == TRIAGE_PASS && rep->crs_status == TRIAGE_PASS &&
               rep->msp_status == TRIAGE_PASS && rep->bus_status == TRIAGE_PASS &&
-              rep->overall == TRIAGE_PASS,
-              "Field Triage PASS state (BAT/CRS/MSP/BUS all OK)");
+              rep->overall == TRIAGE_PASS && rep->health_score == 100U &&
+              strcmp(rep->verdict, "GO") == 0,
+              "Field Triage PASS state (100% GO across BAT/CRS/MSP/BUS)");
         save_snapshot("01b_app_triage_pass");
 
         /* Low-cell state: 4S @ 3.40V/cell (13600mV) */
         mock_drone_set_vbat_mv(13600U);
         step_frames(3, 40);
         CHECK(rep->bat_status == TRIAGE_FAIL && strcmp(rep->bat_label, "LOW") == 0 &&
-              rep->overall == TRIAGE_FAIL,
-              "Field Triage LOW-CELL fault detected");
+              rep->overall == TRIAGE_FAIL && strcmp(rep->verdict, "FAULT") == 0 &&
+              strcmp(rep->root_cause, "LOW CELL") == 0 && rep->health_score == 65U,
+              "Field Triage LOW-CELL fault + #1 root cause & score (65% FAULT)");
         save_snapshot("01c_app_triage_low");
 
         /* Continuity short state */
         mock_drone_set_short(true);
         step_frames(3, 40);
         CHECK(rep->bat_status == TRIAGE_FAIL && rep->bat_short &&
-              rep->bus_status == TRIAGE_FAIL && strcmp(rep->bat_label, "SHORT") == 0,
-              "Field Triage SHORT-CIRCUIT fault detected");
+              rep->bus_status == TRIAGE_FAIL && strcmp(rep->bat_label, "SHORT") == 0 &&
+              strcmp(rep->root_cause, "SHORT DETECTED") == 0 && rep->health_score <= 15U,
+              "Field Triage SHORT-CIRCUIT fault caps score <=15% + #1 root cause");
         save_snapshot("01d_app_triage_short");
 
         /* No-RX state */
@@ -425,16 +471,22 @@ static void test_ui_navigation(void) {
         press_btn(HAL_BTN_ENTER); /* Rescan clears old CRSF frames */
         step_frames(4, 40);
         CHECK(rep->bat_status == TRIAGE_PASS && rep->crs_status == TRIAGE_FAIL &&
-              strcmp(rep->crs_label, "NO-RX") == 0,
-              "Field Triage NO-RX fault detected");
+              strcmp(rep->crs_label, "NO-RX") == 0 &&
+              strcmp(rep->root_cause, "RX NO LINK") == 0,
+              "Field Triage NO-RX fault + #1 root cause");
         save_snapshot("01e_app_triage_norx");
+
+        /* Detail view toggle */
+        press_btn(HAL_BTN_DOWN);
+        save_snapshot("01f_app_triage_detail");
+        press_btn(HAL_BTN_UP);
 
         mock_drone_set_crsf_enabled(true);
         step_frames(4, 40);
     }
     press_btn(HAL_BTN_BACK);
 
-    /* 1. Enter MSP App (Index 1): 2D Horizon + PID + Save Modal */
+    /* 1. Enter MSP App (Index 1): 2D Horizon + PID + Rate Presets + Save Modal */
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
     step_frames(12, 25);
@@ -442,6 +494,13 @@ static void test_ui_navigation(void) {
     save_snapshot("02_app_msp_horizon");
     press_btn(HAL_BTN_DOWN); /* PID view */
     save_snapshot("03_app_msp_pid");
+    {
+        uint8_t pid_after[9];
+        CHECK(app_msp_apply_preset(2U), "MSP applies Race rate/PID preset");
+        app_msp_get_pid(pid_after);
+        CHECK(pid_after[0] == 50U && pid_after[1] == 75U && pid_after[2] == 34U,
+              "MSP Race preset updates Roll PID to 50/75/34");
+    }
     press_btn(HAL_BTN_UP);   /* Back to Attitude */
     press_btn(HAL_BTN_UP);   /* Wrap to Save view */
     press_btn(HAL_BTN_ENTER); /* Open EEPROM Save modal */
@@ -489,15 +548,18 @@ static void test_ui_navigation(void) {
     press_btn(HAL_BTN_BACK);
     CHECK(!app_pwm_is_armed() && !mock_drone_get_pwm_enabled(), "PWM auto-disarms on BACK exit");
 
-    /* 4. Enter LiPo App: Monitor + Voltage Waveform + Continuity Short */
+    /* 4. Enter LiPo App: Monitor + Voltage Waveform + Sag Delta + Continuity Short */
     press_btn(HAL_BTN_DOWN);
     press_btn(HAL_BTN_ENTER);
     step_frames(15, 40);
     CHECK(os_get_active_app() == APP_ID_LIPO, "Navigated to LiPo app");
     save_snapshot("08_app_lipo");
     press_btn(HAL_BTN_ENTER); /* Waveform scope mode */
-    step_frames(12, 40);
+    mock_drone_set_sag_mode(true);
+    step_frames(20, 40);
+    CHECK(app_lipo_get_sag_mv() > 100U, "LiPo scope measures live voltage sag/ripple delta");
     save_snapshot("08b_app_lipo_wave");
+    mock_drone_set_sag_mode(false);
     press_btn(HAL_BTN_ENTER); /* Continuity mode */
     mock_drone_set_short(true);
     step_frames(3, 20);
@@ -588,7 +650,7 @@ static void test_ui_navigation(void) {
 }
 
 int main(void) {
-    printf("=== duke-fpv-tool Headless Verification Suite v0.3 ===\n");
+    printf("=== duke-fpv-tool Headless Verification Suite v0.4 ===\n");
     test_gfx_primitives();
     test_msp_protocol();
     test_crsf_protocol();

@@ -163,6 +163,9 @@ typedef struct {
 /* Lookup a known FPV/UAV I2C device by 7-bit address (returns NULL if unknown) */
 const i2c_device_entry_t *i2c_profile_lookup(uint8_t addr);
 
+/* Lookup a known FPV/UAV I2C device by chip name (e.g. "ICM42688", "VL53L1X") */
+const i2c_device_entry_t *i2c_profile_lookup_by_chip(const char *chip);
+
 /* Returns display name (e.g. "MPU6050 IMU") or "Unknown I2C" for unknown addresses */
 const char *i2c_profile_name(uint8_t addr);
 
@@ -185,6 +188,7 @@ const i2c_device_entry_t *i2c_profile_get(size_t index);
 #define DUKE_FPV_PROFILES_MSP_CRSF_DEFS_H
 
 #include <stdint.h>
+#include <stdbool.h>
 #include <stddef.h>
 
 #ifdef __cplusplus
@@ -249,6 +253,19 @@ const char *msp_cmd_name(uint16_t cmd_id);
 const char *crsf_frametype_name(uint8_t frame_type);
 uint16_t crsf_rf_mode_hz(uint8_t rf_mode);
 
+/* ==================== RF Link & Bench Health Grading (v0.4) ==================== */
+typedef enum {
+    LINK_GRADE_EXCELLENT = 0,
+    LINK_GRADE_GOOD      = 1,
+    LINK_GRADE_WEAK      = 2,
+    LINK_GRADE_LOST      = 3
+} link_grade_t;
+
+link_grade_t crsf_grade_link(uint8_t lq_pct, int8_t rssi_dbm, int8_t snr_db, bool active);
+const char *crsf_grade_label(link_grade_t grade);
+int crsf_link_margin_db(int8_t rssi_dbm, uint16_t pkt_rate_hz);
+const char *fpv_health_verdict(uint8_t score_pct, bool has_critical_fault);
+
 /* ==================== FPV Rate / PID Profile Presets ==================== */
 typedef struct {
     const char *name;
@@ -263,6 +280,7 @@ typedef struct {
 
 size_t fpv_rate_preset_count(void);
 const fpv_rate_preset_t *fpv_rate_preset_get(size_t index);
+const fpv_rate_preset_t *fpv_rate_preset_find(const char *name);
 
 #ifdef __cplusplus
 }
@@ -302,28 +320,39 @@ void gfx_vline(gfx_t *g, int x, int y, int h, bool on);
 void gfx_line(gfx_t *g, int x0, int y0, int x1, int y1, bool on);
 void gfx_rect(gfx_t *g, int x, int y, int w, int h, bool on);
 void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on);
+void gfx_round_rect(gfx_t *g, int x, int y, int w, int h, bool on);
+void gfx_fill_round_rect(gfx_t *g, int x, int y, int w, int h, bool on);
 void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on);
 void gfx_fill_circle(gfx_t *g, int cx, int cy, int r, bool on);
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct);
+void gfx_progress_bar_ticks(gfx_t *g, int x, int y, int w, int h, int pct, int ticks);
 void gfx_bar_graph(gfx_t *g, int x, int y, int w, int h, int val, int min_v, int max_v);
 
-/* Commercial FPV UI primitives */
+/* Commercial FPV UI primitives (v0.4) */
+void gfx_draw_badge(gfx_t *g, int x, int y, const char *text, bool inverted);
+void gfx_draw_context_strip(gfx_t *g, const char *left, const char *right);
 void gfx_stick_box(gfx_t *g, int x, int y, int size, int ch_x_us, int ch_y_us, const char *label);
 void gfx_horizon(gfx_t *g, int x, int y, int w, int h, int16_t roll_ddeg, int16_t pitch_ddeg);
 
 void gfx_wave_init(gfx_wave_t *w);
 void gfx_wave_push(gfx_wave_t *w, int32_t val);
+bool gfx_wave_stats(const gfx_wave_t *w, int32_t *out_min, int32_t *out_max);
 void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
                    int32_t min_v, int32_t max_v, bool auto_scale, const char *unit);
 
 void gfx_draw_modal(gfx_t *g, const char *title, const char *msg, bool yes_selected);
 void gfx_draw_toast(gfx_t *g, const char *msg);
 
+/* 5x7 standard typography */
 void gfx_draw_char(gfx_t *g, int x, int y, char c, bool fg, bool bg_fill);
 void gfx_draw_str(gfx_t *g, int x, int y, const char *s);
 void gfx_draw_str_inv(gfx_t *g, int x, int y, const char *s);
 void gfx_printf(gfx_t *g, int x, int y, const char *fmt, ...);
 void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...);
+
+/* 7x9 crisp numeric typography for hero readouts (0-9, ., +, -, %, V, S, :, space) */
+int  gfx_draw_char_lg(gfx_t *g, int x, int y, char c, bool fg);
+void gfx_draw_num_lg(gfx_t *g, int x, int y, const char *s);
 
 #ifdef __cplusplus
 }
@@ -379,8 +408,11 @@ typedef struct {
     uint8_t i2c_count;
     bool uart_active;
 
-    /* Overall status & actionable fault hint */
+    /* Overall status, v0.4 Health Score (0..100%), verdict & #1 root cause */
     triage_status_t overall;
+    uint8_t health_score;
+    char verdict[10];    /* "GO", "CAUTION", "FAULT" */
+    char root_cause[24]; /* Ranked #1 probable root cause */
     char hint[24];
 } triage_report_t;
 
@@ -435,6 +467,11 @@ size_t msp_encode_v1(uint8_t *out, size_t out_cap, uint8_t dir, uint8_t cmd,
                      const uint8_t *payload, uint8_t size);
 void msp_parser_init(msp_parser_t *p);
 bool msp_parse_byte(msp_parser_t *p, uint8_t b, msp_frame_t *out);
+
+/* Preset & PID inspection helpers (v0.4) */
+bool app_msp_apply_preset(size_t preset_idx);
+uint8_t app_msp_get_preset_idx(void);
+void app_msp_get_pid(uint8_t out_pid[9]);
 
 /* App lifecycle */
 void app_msp_init(void);
@@ -561,6 +598,11 @@ uint8_t lipo_detect_cells(uint32_t pack_mv);
 uint32_t lipo_cell_mv(uint32_t pack_mv, uint8_t cells);
 int32_t lipo_storage_delta_mv(uint32_t cell_mv);
 int lipo_soc_percent(uint32_t cell_mv);
+const char *lipo_chem_label(uint32_t cell_mv);
+const char *lipo_storage_action(int32_t delta_mv);
+
+/* Live telemetry inspection for tests */
+uint32_t app_lipo_get_sag_mv(void);
 
 /* App lifecycle */
 void app_lipo_init(void);
@@ -691,6 +733,16 @@ bool ui_modal_is_open(void);
 extern "C" {
 #endif
 
+typedef enum {
+    MOCK_SCEN_NOMINAL   = 0,
+    MOCK_SCEN_LOW_SAG   = 1,
+    MOCK_SCEN_RSSI_FADE = 2,
+    MOCK_SCEN_SHORT     = 3,
+    MOCK_SCEN_I2C_FAULT = 4,
+    MOCK_SCEN_FC_SILENT = 5,
+    MOCK_SCEN_COUNT     = 6
+} mock_scenario_t;
+
 void mock_drone_init(void);
 void mock_drone_reset(void);
 void mock_drone_tick(uint32_t now_ms);
@@ -711,14 +763,23 @@ void mock_drone_save_settings(const hal_settings_t *in);
 bool mock_drone_prefs_load_u32(const char *key, uint32_t *out_val);
 bool mock_drone_prefs_save_u32(const char *key, uint32_t val);
 
-/* Live event injectors (for Win32 simulator hotkeys & tests) */
+/* Live event & fault scenario injectors (Win32 cockpit & automated tests) */
 void mock_drone_set_cells(uint8_t cells);
 void mock_drone_set_vbat_mv(uint32_t mv);
 void mock_drone_toggle_short(void);
 void mock_drone_set_short(bool shorted);
 void mock_drone_toggle_rssi_fade(void);
+void mock_drone_set_sag_mode(bool sag_on);
+void mock_drone_toggle_sag_mode(void);
+void mock_drone_set_i2c_fault(bool fault_on);
+void mock_drone_toggle_i2c_fault(void);
 void mock_drone_set_crsf_enabled(bool enabled);
 void mock_drone_set_msp_enabled(bool enabled);
+void mock_drone_toggle_msp_enabled(void);
+void mock_drone_set_scenario(mock_scenario_t scen);
+mock_scenario_t mock_drone_get_scenario(void);
+const char *mock_drone_get_scenario_name(void);
+
 uint16_t mock_drone_get_pwm_us(void);
 bool mock_drone_get_pwm_enabled(void);
 uint32_t mock_drone_get_eeprom_writes(void);
@@ -732,21 +793,27 @@ uint32_t mock_drone_get_eeprom_writes(void);
 
 /* ==================== firmware/src/profiles/i2c_devices.c ==================== */
 #include <stdio.h>
+#include <string.h>
 
 /*
- * Modular FPV / UAV I2C Device Profile Table.
+ * Modular FPV / UAV I2C Device Profile Table (v0.4).
  * Contributors: add new 7-bit I2C addresses below to support additional
- * IMUs, barometers, magnetometers, power monitors, or OLED controllers.
+ * IMUs, barometers, magnetometers, rangefinders, PWM drivers, or OLED controllers.
  */
 static const i2c_device_entry_t kI2cDevices[] = {
     { 0x0DU, "QMC5883L", "Mag",    "QMC5883L Mag" },
     { 0x1EU, "HMC5883L", "Mag",    "HMC5883L Mag" },
+    { 0x29U, "VL53L1X",  "ToF",    "VL53L1X ToF"  },
     { 0x3CU, "SSD1306",  "OLED",   "SSD1306 OLED" },
     { 0x3DU, "SSD1306",  "OLED",   "SSD1306 OLED" },
     { 0x40U, "INA219",   "Curr",   "INA219 Curr"  },
+    { 0x41U, "PCA9685",  "PWM",    "PCA9685 PWM"  },
     { 0x50U, "AT24C",    "EEPROM", "AT24C EEPROM" },
     { 0x68U, "MPU6050",  "IMU",    "MPU6050 IMU"  },
     { 0x69U, "BMI270",   "IMU",    "BMI270 IMU"   },
+    { 0x6AU, "ICM42688", "IMU",    "ICM42688 IMU" },
+    { 0x74U, "MS5611",   "Baro",   "MS5611 Baro"  },
+    { 0x75U, "SPL06",    "Baro",   "SPL06 Baro"   },
     { 0x76U, "BMP280",   "Baro",   "BMP280 Baro"  },
     { 0x77U, "DPS310",   "Baro",   "DPS310 Baro"  }
 };
@@ -757,6 +824,19 @@ const i2c_device_entry_t *i2c_profile_lookup(uint8_t addr) {
     size_t i;
     for (i = 0U; i < I2C_DEVICE_COUNT; i++) {
         if (kI2cDevices[i].addr == addr) {
+            return &kI2cDevices[i];
+        }
+    }
+    return NULL;
+}
+
+const i2c_device_entry_t *i2c_profile_lookup_by_chip(const char *chip) {
+    size_t i;
+    if (!chip || chip[0] == '\0') {
+        return NULL;
+    }
+    for (i = 0U; i < I2C_DEVICE_COUNT; i++) {
+        if (strcmp(kI2cDevices[i].chip, chip) == 0) {
             return &kI2cDevices[i];
         }
     }
@@ -805,6 +885,7 @@ const i2c_device_entry_t *i2c_profile_get(size_t index) {
 
 
 /* ==================== firmware/src/profiles/msp_crsf_defs.c ==================== */
+#include <string.h>
 
 static const char *kVtxBandShort[VTX_BAND_COUNT] = { "A", "B", "E", "F", "R" };
 
@@ -913,6 +994,55 @@ uint16_t crsf_rf_mode_hz(uint8_t rf_mode) {
     return (rf_mode < 8U) ? kCrsfRfRates[rf_mode] : 250U;
 }
 
+link_grade_t crsf_grade_link(uint8_t lq_pct, int8_t rssi_dbm, int8_t snr_db, bool active) {
+    if (!active || lq_pct == 0U) {
+        return LINK_GRADE_LOST;
+    }
+    if (lq_pct < 75U || rssi_dbm < -90 || snr_db < -2) {
+        return LINK_GRADE_WEAK;
+    }
+    if (lq_pct >= 95U && rssi_dbm >= -72 && snr_db >= 4) {
+        return LINK_GRADE_EXCELLENT;
+    }
+    return LINK_GRADE_GOOD;
+}
+
+const char *crsf_grade_label(link_grade_t grade) {
+    switch (grade) {
+    case LINK_GRADE_EXCELLENT: return "EXCL";
+    case LINK_GRADE_GOOD:      return "GOOD";
+    case LINK_GRADE_WEAK:      return "WEAK";
+    case LINK_GRADE_LOST:      return "LOST";
+    default:                   return "----";
+    }
+}
+
+int crsf_link_margin_db(int8_t rssi_dbm, uint16_t pkt_rate_hz) {
+    int floor_dbm;
+    if (pkt_rate_hz <= 50U) {
+        floor_dbm = -115;
+    } else if (pkt_rate_hz <= 150U) {
+        floor_dbm = -112;
+    } else if (pkt_rate_hz <= 250U) {
+        floor_dbm = -108;
+    } else if (pkt_rate_hz <= 500U) {
+        floor_dbm = -105;
+    } else {
+        floor_dbm = -100;
+    }
+    return (int)rssi_dbm - floor_dbm;
+}
+
+const char *fpv_health_verdict(uint8_t score_pct, bool has_critical_fault) {
+    if (has_critical_fault || score_pct < 50U) {
+        return "FAULT";
+    }
+    if (score_pct < 85U) {
+        return "CAUTION";
+    }
+    return "GO";
+}
+
 size_t fpv_rate_preset_count(void) {
     return RATE_PRESET_COUNT;
 }
@@ -922,6 +1052,19 @@ const fpv_rate_preset_t *fpv_rate_preset_get(size_t index) {
         return NULL;
     }
     return &kRatePresets[index];
+}
+
+const fpv_rate_preset_t *fpv_rate_preset_find(const char *name) {
+    size_t i;
+    if (!name || name[0] == '\0') {
+        return NULL;
+    }
+    for (i = 0U; i < RATE_PRESET_COUNT; i++) {
+        if (strcmp(kRatePresets[i].name, name) == 0) {
+            return &kRatePresets[i];
+        }
+    }
+    return NULL;
 }
 
 
@@ -1111,6 +1254,36 @@ void gfx_fill_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
     }
 }
 
+void gfx_round_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (w < 4 || h < 4) {
+        gfx_rect(g, x, y, w, h, on);
+        return;
+    }
+    gfx_hline(g, x + 1, y, w - 2, on);
+    gfx_hline(g, x + 1, y + h - 1, w - 2, on);
+    gfx_vline(g, x, y + 1, h - 2, on);
+    gfx_vline(g, x + w - 1, y + 1, h - 2, on);
+}
+
+void gfx_fill_round_rect(gfx_t *g, int x, int y, int w, int h, bool on) {
+    int r;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (w < 4 || h < 4) {
+        gfx_fill_rect(g, x, y, w, h, on);
+        return;
+    }
+    gfx_hline(g, x + 1, y, w - 2, on);
+    for (r = 1; r < h - 1; r++) {
+        gfx_hline(g, x, y + r, w, on);
+    }
+    gfx_hline(g, x + 1, y + h - 1, w - 2, on);
+}
+
 void gfx_circle(gfx_t *g, int cx, int cy, int r, bool on) {
     int x = r;
     int y = 0;
@@ -1293,6 +1466,26 @@ void gfx_wave_push(gfx_wave_t *w, int32_t val) {
     }
 }
 
+bool gfx_wave_stats(const gfx_wave_t *w, int32_t *out_min, int32_t *out_max) {
+    int n, start_idx, i;
+    int32_t lo, hi;
+    if (!w || w->count == 0U) {
+        return false;
+    }
+    n = (int)w->count;
+    start_idx = ((int)w->head - n + GFX_WAVE_CAP) % GFX_WAVE_CAP;
+    lo = w->samples[start_idx];
+    hi = lo;
+    for (i = 1; i < n; i++) {
+        int32_t v = w->samples[(start_idx + i) % GFX_WAVE_CAP];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    if (out_min) *out_min = lo;
+    if (out_max) *out_max = hi;
+    return true;
+}
+
 void gfx_wave_draw(gfx_t *g, const gfx_wave_t *w, int x, int y, int width, int height,
                    int32_t min_v, int32_t max_v, bool auto_scale, const char *unit) {
     int plot_x = x;
@@ -1421,7 +1614,7 @@ void gfx_draw_toast(gfx_t *g, const char *msg) {
 void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    gfx_rect(g, x, y, w, h, true);
+    gfx_round_rect(g, x, y, w, h, true);
     if (w > 2 && h > 2) {
         int inner_w = w - 2;
         int fill_w = (inner_w * pct) / 100;
@@ -1429,6 +1622,49 @@ void gfx_progress_bar(gfx_t *g, int x, int y, int w, int h, int pct) {
         if (fill_w > 0) {
             gfx_fill_rect(g, x + 1, y + 1, fill_w, h - 2, true);
         }
+    }
+}
+
+void gfx_progress_bar_ticks(gfx_t *g, int x, int y, int w, int h, int pct, int ticks) {
+    int t;
+    gfx_progress_bar(g, x, y, w, h, pct);
+    if (ticks <= 1 || w < 12 || h < 5) {
+        return;
+    }
+    for (t = 1; t < ticks; t++) {
+        int tx = x + 1 + ((w - 2) * t) / ticks;
+        bool filled = gfx_get_pixel(g, tx, y + h / 2);
+        gfx_set_pixel(g, tx, y + 1, !filled);
+        gfx_set_pixel(g, tx, y + h - 2, !filled);
+    }
+}
+
+void gfx_draw_badge(gfx_t *g, int x, int y, const char *text, bool inverted) {
+    int len, bw;
+    if (!text || text[0] == '\0') return;
+    len = (int)strlen(text);
+    bw = len * 6 + 5;
+    if (inverted) {
+        gfx_fill_round_rect(g, x, y, bw, 9, true);
+        gfx_draw_str_inv(g, x + 3, y + 1, text);
+    } else {
+        gfx_fill_round_rect(g, x, y, bw, 9, false);
+        gfx_round_rect(g, x, y, bw, 9, true);
+        gfx_draw_str(g, x + 3, y + 1, text);
+    }
+}
+
+void gfx_draw_context_strip(gfx_t *g, const char *left, const char *right) {
+    gfx_hline(g, 0, 55, HAL_DISPLAY_W, true);
+    gfx_fill_rect(g, 0, 56, HAL_DISPLAY_W, 8, false);
+    if (left && left[0] != '\0') {
+        gfx_draw_str(g, 2, 57, left);
+    }
+    if (right && right[0] != '\0') {
+        int rw = (int)strlen(right) * 6;
+        int rx = HAL_DISPLAY_W - rw - 1;
+        if (rx < 2) rx = 2;
+        gfx_draw_str(g, rx, 57, right);
     }
 }
 
@@ -1500,6 +1736,88 @@ void gfx_printf_inv(gfx_t *g, int x, int y, const char *fmt, ...) {
     gfx_draw_str_inv(g, x, y, buf);
 }
 
+/* Crisp 7x9 large numeric/symbol font (row-major, 7 bits wide, bit 6 = left) */
+static const uint8_t s_digits7x9[10][9] = {
+    { 0x3E, 0x63, 0x67, 0x6F, 0x7B, 0x73, 0x63, 0x63, 0x3E }, /* 0 */
+    { 0x18, 0x38, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x7E }, /* 1 */
+    { 0x3E, 0x63, 0x03, 0x06, 0x1C, 0x30, 0x60, 0x63, 0x7F }, /* 2 */
+    { 0x3E, 0x63, 0x03, 0x06, 0x1C, 0x06, 0x03, 0x63, 0x3E }, /* 3 */
+    { 0x06, 0x0E, 0x1E, 0x36, 0x66, 0x7F, 0x06, 0x06, 0x06 }, /* 4 */
+    { 0x7F, 0x60, 0x60, 0x7E, 0x03, 0x03, 0x03, 0x63, 0x3E }, /* 5 */
+    { 0x3E, 0x63, 0x60, 0x7E, 0x63, 0x63, 0x63, 0x63, 0x3E }, /* 6 */
+    { 0x7F, 0x63, 0x06, 0x0C, 0x18, 0x18, 0x18, 0x18, 0x18 }, /* 7 */
+    { 0x3E, 0x63, 0x63, 0x3E, 0x63, 0x63, 0x63, 0x63, 0x3E }, /* 8 */
+    { 0x3E, 0x63, 0x63, 0x63, 0x3F, 0x03, 0x03, 0x63, 0x3E }  /* 9 */
+};
+
+static void draw_glyph7x9(gfx_t *g, int x, int y, const uint8_t rows[9], bool fg) {
+    int r, c;
+    for (r = 0; r < 9; r++) {
+        uint8_t bits = rows[r];
+        for (c = 0; c < 7; c++) {
+            if (((bits >> (6 - c)) & 1U) != 0U) {
+                gfx_set_pixel(g, x + c, y + r, fg);
+            }
+        }
+    }
+}
+
+int gfx_draw_char_lg(gfx_t *g, int x, int y, char c, bool fg) {
+    static const uint8_t kPct[9]   = { 0x62, 0x64, 0x08, 0x10, 0x10, 0x20, 0x46, 0x06, 0x00 };
+    static const uint8_t kVolt[9]  = { 0x63, 0x63, 0x63, 0x63, 0x36, 0x36, 0x1C, 0x1C, 0x08 };
+    static const uint8_t kPlus[9]  = { 0x00, 0x00, 0x18, 0x18, 0x7E, 0x18, 0x18, 0x00, 0x00 };
+    static const uint8_t kMinus[9] = { 0x00, 0x00, 0x00, 0x00, 0x7E, 0x00, 0x00, 0x00, 0x00 };
+    static const uint8_t kS[9]     = { 0x3E, 0x63, 0x60, 0x3E, 0x07, 0x03, 0x03, 0x63, 0x3E };
+
+    if (c >= '0' && c <= '9') {
+        draw_glyph7x9(g, x, y, s_digits7x9[c - '0'], fg);
+        return 8;
+    }
+    if (c == '.') {
+        gfx_fill_rect(g, x, y + 7, 2, 2, fg);
+        return 4;
+    }
+    if (c == ':') {
+        gfx_fill_rect(g, x, y + 2, 2, 2, fg);
+        gfx_fill_rect(g, x, y + 6, 2, 2, fg);
+        return 4;
+    }
+    if (c == '%') {
+        draw_glyph7x9(g, x, y, kPct, fg);
+        return 8;
+    }
+    if (c == 'V' || c == 'v') {
+        draw_glyph7x9(g, x, y, kVolt, fg);
+        return 8;
+    }
+    if (c == 'S' || c == 's') {
+        draw_glyph7x9(g, x, y, kS, fg);
+        return 8;
+    }
+    if (c == '+') {
+        draw_glyph7x9(g, x, y, kPlus, fg);
+        return 8;
+    }
+    if (c == '-') {
+        draw_glyph7x9(g, x, y, kMinus, fg);
+        return 8;
+    }
+    if (c == ' ') {
+        return 4;
+    }
+    /* Fallback to 5x7 vertically aligned */
+    gfx_draw_char(g, x, y + 2, c, fg, false);
+    return 6;
+}
+
+void gfx_draw_num_lg(gfx_t *g, int x, int y, const char *s) {
+    int cx = x;
+    if (!s) return;
+    while (*s) {
+        cx += gfx_draw_char_lg(g, cx, y, *s++, true);
+    }
+}
+
 
 /* ==================== firmware/src/apps/app_triage.c ==================== */
 #include <string.h>
@@ -1520,8 +1838,9 @@ static uint32_t s_last_msp_poll_ms;
 static uint32_t s_last_msp_rx_ms;
 static uint32_t s_last_crsf_rx_ms;
 static uint8_t s_i2c_found;
+static bool s_detail_view;
 
-static void copy_str_safe(char *dst, size_t cap, const char *src) {
+static void triage_copy_str(char *dst, size_t cap, const char *src) {
     size_t n;
     if (!dst || cap == 0U) return;
     if (!src) {
@@ -1534,7 +1853,7 @@ static void copy_str_safe(char *dst, size_t cap, const char *src) {
     dst[n] = '\0';
 }
 
-static const char *status_tag(triage_status_t st) {
+static const char *triage_status_tag(triage_status_t st) {
     switch (st) {
     case TRIAGE_PASS: return "OK";
     case TRIAGE_WARN: return "WN";
@@ -1543,15 +1862,15 @@ static const char *status_tag(triage_status_t st) {
     }
 }
 
-static void send_msp_probe(uint8_t cmd) {
+static void triage_send_msp_probe(uint8_t cmd) {
     uint8_t wire[12];
     size_t n = msp_encode_v1(wire, sizeof(wire), '<', cmd, NULL, 0U);
     if (n > 0U) {
-        hal_msp_write(wire, n);
+        (void)hal_msp_write(wire, n);
     }
 }
 
-static void scan_i2c_bus(void) {
+static void triage_scan_i2c_bus(void) {
     uint8_t addr;
     uint8_t count = 0U;
     for (addr = 0x08U; addr <= 0x77U; addr++) {
@@ -1562,7 +1881,7 @@ static void scan_i2c_bus(void) {
     s_i2c_found = count;
 }
 
-static void poll_streams(uint32_t now_ms) {
+static void triage_poll_streams(uint32_t now_ms) {
     uint8_t buf[64];
     size_t n, i;
     msp_frame_t mf;
@@ -1571,8 +1890,8 @@ static void poll_streams(uint32_t now_ms) {
     /* Periodic MSP probe */
     if (s_last_msp_poll_ms == 0U || (now_ms - s_last_msp_poll_ms) >= TRIAGE_MSP_POLL_MS) {
         s_last_msp_poll_ms = now_ms;
-        send_msp_probe((uint8_t)MSP_CMD_VTX_CONFIG);
-        send_msp_probe((uint8_t)MSP_CMD_ATTITUDE);
+        triage_send_msp_probe((uint8_t)MSP_CMD_VTX_CONFIG);
+        triage_send_msp_probe((uint8_t)MSP_CMD_ATTITUDE);
     }
 
     /* Drain MSP responses */
@@ -1604,12 +1923,15 @@ static void poll_streams(uint32_t now_ms) {
     }
 }
 
-static void evaluate_subsystems(uint32_t now_ms) {
+static void triage_evaluate(uint32_t now_ms) {
     hal_uart_sniff_t uart;
     const char *hint = "ALL 4 SYSTEMS GO!";
+    const char *cause = "ALL SYSTEMS GO";
     triage_status_t worst = TRIAGE_PASS;
+    uint32_t score = 0U;
+    bool critical_fault = false;
 
-    /* 1. BAT: Voltage, per-cell status, and continuity/short flag */
+    /* 1. BAT (35 pts): Voltage, per-cell status, and continuity/short flag */
     s_rep.pack_mv = hal_adc_read_mv();
     s_rep.cont_ohm = hal_continuity_read_ohm();
     s_rep.bat_short = (s_rep.cont_ohm < TRIAGE_SHORT_OHM_THRESH);
@@ -1618,44 +1940,51 @@ static void evaluate_subsystems(uint32_t now_ms) {
 
     if (s_rep.bat_short) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "SHORT");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "SHORT");
     } else if (s_rep.cells == 0U) {
         s_rep.bat_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
     } else if (s_rep.cell_mv < TRIAGE_CELL_LOW_MV) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "LOW");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "LOW");
     } else if (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) {
         s_rep.bat_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OVER");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "OVER");
     } else if (s_rep.cell_mv <= TRIAGE_CELL_STOR_MAX_MV) {
         s_rep.bat_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "STOR");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "STOR");
     } else {
         s_rep.bat_status = TRIAGE_PASS;
-        copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "OK");
+        triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "OK");
     }
 
-    /* 2. CRS: LQ%, RSSI, and frame activity */
+    if (s_rep.bat_status == TRIAGE_PASS) score += 35U;
+    else if (s_rep.bat_status == TRIAGE_WARN) score += 20U;
+
+    /* 2. CRS (25 pts): LQ%, RSSI, and frame activity */
     if (s_rep.crsf_frames == 0U || (now_ms - s_last_crsf_rx_ms) > TRIAGE_CRSF_STALE_MS) {
         s_rep.crs_status = TRIAGE_FAIL;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
     } else if (s_rep.lq_pct < 75U || s_rep.rssi_dbm < -90) {
         s_rep.crs_status = TRIAGE_WARN;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "WEAK");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "WEAK");
     } else {
         s_rep.crs_status = TRIAGE_PASS;
-        copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "OK");
+        triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "OK");
     }
 
-    /* 3. MSP: FC/VTX link status */
+    if (s_rep.crs_status == TRIAGE_PASS) score += 25U;
+    else if (s_rep.crs_status == TRIAGE_WARN) score += 12U;
+
+    /* 3. MSP (20 pts): FC/VTX link status */
     if (s_rep.msp_frames == 0U || (now_ms - s_last_msp_rx_ms) > TRIAGE_MSP_STALE_MS) {
         s_rep.msp_status = TRIAGE_FAIL;
     } else {
         s_rep.msp_status = TRIAGE_PASS;
+        score += 20U;
     }
 
-    /* 4. BUS: I2C & UART stream summary */
+    /* 4. BUS (20 pts): I2C & UART stream summary */
     memset(&uart, 0, sizeof(uart));
     hal_uart_sniff_poll(&uart);
     s_rep.i2c_count = s_i2c_found;
@@ -1665,29 +1994,52 @@ static void evaluate_subsystems(uint32_t now_ms) {
         s_rep.bus_status = TRIAGE_FAIL;
     } else if (s_rep.i2c_count > 0U && s_rep.uart_active) {
         s_rep.bus_status = TRIAGE_PASS;
+        score += 20U;
     } else if (s_rep.i2c_count > 0U || s_rep.uart_active) {
         s_rep.bus_status = TRIAGE_WARN;
+        score += 10U;
     } else {
         s_rep.bus_status = TRIAGE_FAIL;
     }
 
-    /* Prioritize actionable fault hint (most critical safety fault first) */
+    /* Cap score severely on a direct short-circuit */
+    if (s_rep.bat_short && score > 15U) {
+        score = 15U;
+    }
+    if (score > 100U) {
+        score = 100U;
+    }
+
+    /* Rank #1 probable root cause & actionable fault hint (most critical first) */
     if (s_rep.bat_short) {
-        hint = "SHORT! UNPLUG BATT";
+        cause = "SHORT DETECTED";
+        hint  = "SHORT! UNPLUG BATT";
     } else if (s_rep.bat_status == TRIAGE_FAIL) {
-        hint = (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) ? "OVERVOLT! CHECK VDIV" : "LOW CELL! DO NOT FLY";
+        if (s_rep.cell_mv > TRIAGE_CELL_OVER_MV) {
+            cause = "OVERVOLT PACK";
+            hint  = "OVERVOLT! CHECK VDIV";
+        } else {
+            cause = "LOW CELL";
+            hint  = "LOW CELL! DO NOT FLY";
+        }
     } else if (s_rep.crs_status == TRIAGE_FAIL) {
-        hint = "NO-RX! CHECK ELRS";
+        cause = "RX NO LINK";
+        hint  = "NO-RX! CHECK ELRS";
     } else if (s_rep.msp_status == TRIAGE_FAIL) {
-        hint = "NO-FC! CHECK MSP TX";
+        cause = "FC UART SILENT";
+        hint  = "NO-FC! CHECK MSP TX";
     } else if (s_rep.bus_status == TRIAGE_FAIL) {
-        hint = "BUS SILENT OR SHORT";
+        cause = "I2C BUS EMPTY";
+        hint  = "BUS SILENT OR SHORT";
     } else if (s_rep.crs_status == TRIAGE_WARN) {
-        hint = "WEAK RF! CHECK ANT";
+        cause = "WEAK RF LINK";
+        hint  = "WEAK RF! CHECK ANT";
     } else if (s_rep.bat_status == TRIAGE_WARN) {
-        hint = (s_rep.cells == 0U) ? "PLUG 1S-6S PACK IN" : "STOR PACK - CHARGE";
+        cause = (s_rep.cells == 0U) ? "NO PACK PLUGGED" : "STORAGE CHARGE";
+        hint  = (s_rep.cells == 0U) ? "PLUG 1S-6S PACK IN" : "STOR PACK - CHARGE";
     } else if (s_rep.bus_status == TRIAGE_WARN) {
-        hint = "PARTIAL BUS SIGNAL";
+        cause = (s_rep.i2c_count == 0U) ? "I2C BUS EMPTY" : "UART IDLE";
+        hint  = "PARTIAL BUS SIGNAL";
     }
 
     if (s_rep.bat_status > worst) worst = s_rep.bat_status;
@@ -1695,8 +2047,13 @@ static void evaluate_subsystems(uint32_t now_ms) {
     if (s_rep.msp_status > worst) worst = s_rep.msp_status;
     if (s_rep.bus_status > worst) worst = s_rep.bus_status;
 
+    critical_fault = (worst == TRIAGE_FAIL);
     s_rep.overall = worst;
-    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), hint);
+    s_rep.health_score = (uint8_t)score;
+    triage_copy_str(s_rep.verdict, sizeof(s_rep.verdict),
+                    fpv_health_verdict(s_rep.health_score, critical_fault));
+    triage_copy_str(s_rep.root_cause, sizeof(s_rep.root_cause), cause);
+    triage_copy_str(s_rep.hint, sizeof(s_rep.hint), hint);
 }
 
 void app_triage_init(void) {
@@ -1707,9 +2064,12 @@ void app_triage_init(void) {
     s_last_msp_rx_ms = 0U;
     s_last_crsf_rx_ms = 0U;
     s_i2c_found = 0U;
-    copy_str_safe(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
-    copy_str_safe(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
-    copy_str_safe(s_rep.hint, sizeof(s_rep.hint), "SCANNING...");
+    s_detail_view = false;
+    triage_copy_str(s_rep.bat_label, sizeof(s_rep.bat_label), "NO-BAT");
+    triage_copy_str(s_rep.crs_label, sizeof(s_rep.crs_label), "NO-RX");
+    triage_copy_str(s_rep.verdict, sizeof(s_rep.verdict), "CAUTION");
+    triage_copy_str(s_rep.root_cause, sizeof(s_rep.root_cause), "SCANNING...");
+    triage_copy_str(s_rep.hint, sizeof(s_rep.hint), "SCANNING...");
 }
 
 void app_triage_rescan(uint32_t now_ms) {
@@ -1719,20 +2079,24 @@ void app_triage_rescan(uint32_t now_ms) {
     s_last_msp_poll_ms = 0U;
     s_last_msp_rx_ms = 0U;
     s_last_crsf_rx_ms = 0U;
-    scan_i2c_bus();
-    poll_streams(now_ms);
-    evaluate_subsystems(now_ms);
+    triage_scan_i2c_bus();
+    triage_poll_streams(now_ms);
+    triage_evaluate(now_ms);
 }
 
 void app_triage_enter(void) {
+    s_detail_view = false;
     app_triage_rescan(hal_millis());
 }
 
 void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                      hal_btn_event_t enter, hal_btn_event_t back) {
-    (void)up;
-    (void)down;
     (void)back;
+
+    if (up == HAL_EVT_PRESS || down == HAL_EVT_PRESS) {
+        s_detail_view = !s_detail_view;
+        hal_buzzer_tone(1750, 12);
+    }
 
     if (enter == HAL_EVT_PRESS) {
         app_triage_rescan(now_ms);
@@ -1741,73 +2105,91 @@ void app_triage_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         return;
     }
 
-    poll_streams(now_ms);
-    evaluate_subsystems(now_ms);
+    triage_poll_streams(now_ms);
+    triage_evaluate(now_ms);
 }
 
 void app_triage_render(gfx_t *g, uint32_t now_ms) {
     (void)now_ms;
 
-    /* Row 1: BAT */
+    if (!s_detail_view) {
+        /* Hero Health Score + Verdict Badge + 2x2 Subsystem Matrix */
+        char score_buf[8];
+        snprintf(score_buf, sizeof(score_buf), "%3u%%", (unsigned)s_rep.health_score);
+        gfx_draw_num_lg(g, 2, 12, score_buf);
+        gfx_draw_badge(g, 2, 24, s_rep.verdict, (s_rep.overall != TRIAGE_PASS));
+
+        /* Compact 2x2 subsystem matrix on right */
+        gfx_round_rect(g, 52, 11, 74, 24, true);
+        gfx_printf(g, 55, 14, "B:%s", triage_status_tag(s_rep.bat_status));
+        gfx_printf(g, 92, 14, "C:%s", triage_status_tag(s_rep.crs_status));
+        gfx_printf(g, 55, 24, "M:%s", triage_status_tag(s_rep.msp_status));
+        gfx_printf(g, 92, 24, "I:%s", triage_status_tag(s_rep.bus_status));
+
+        /* Ticked health bar */
+        gfx_progress_bar_ticks(g, 2, 37, 124, 6, (int)s_rep.health_score, 4);
+
+        /* #1 Ranked probable root cause banner */
+        if (s_rep.overall == TRIAGE_FAIL) {
+            gfx_fill_rect(g, 0, 45, HAL_DISPLAY_W, 9, true);
+            gfx_printf_inv(g, 2, 46, "#1 %s", s_rep.root_cause);
+        } else {
+            gfx_printf(g, 2, 46, "#1 %s", s_rep.root_cause);
+        }
+
+        gfx_draw_context_strip(g, "ENT:SCAN", "U/D:DETAIL");
+        return;
+    }
+
+    /* Detailed 4-Subsystem Matrix View */
     if (s_rep.bat_short) {
         gfx_printf(g, 2, 11, "BAT[%s] SHORT %uOhm",
-                   status_tag(s_rep.bat_status), (unsigned)s_rep.cont_ohm);
+                   triage_status_tag(s_rep.bat_status), (unsigned)s_rep.cont_ohm);
     } else if (s_rep.cells > 0U) {
         gfx_printf(g, 2, 11, "BAT[%s] %uS %lu.%02luV %s",
-                   status_tag(s_rep.bat_status),
+                   triage_status_tag(s_rep.bat_status),
                    (unsigned)s_rep.cells,
                    (unsigned long)(s_rep.cell_mv / 1000U),
                    (unsigned long)((s_rep.cell_mv % 1000U) / 10U),
                    s_rep.bat_label);
     } else {
-        gfx_printf(g, 2, 11, "BAT[%s] NO PACK", status_tag(s_rep.bat_status));
+        gfx_printf(g, 2, 11, "BAT[%s] NO PACK", triage_status_tag(s_rep.bat_status));
     }
 
-    /* Row 2: CRS */
     if (s_rep.crs_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 20, "CRS[%s] NO-RX LINK", status_tag(s_rep.crs_status));
+        gfx_printf(g, 2, 20, "CRS[%s] NO-RX LINK", triage_status_tag(s_rep.crs_status));
     } else {
         gfx_printf(g, 2, 20, "CRS[%s] LQ%3u %ddB",
-                   status_tag(s_rep.crs_status),
+                   triage_status_tag(s_rep.crs_status),
                    (unsigned)s_rep.lq_pct,
                    (int)s_rep.rssi_dbm);
     }
 
-    /* Row 3: MSP */
     if (s_rep.msp_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 29, "MSP[%s] NO-FC LINK", status_tag(s_rep.msp_status));
+        gfx_printf(g, 2, 29, "MSP[%s] NO-FC LINK", triage_status_tag(s_rep.msp_status));
     } else if (s_rep.has_vtx) {
         gfx_printf(g, 2, 29, "MSP[%s] %s%u %s",
-                   status_tag(s_rep.msp_status),
+                   triage_status_tag(s_rep.msp_status),
                    vtx_band_label(s_rep.vtx_band),
                    (unsigned)s_rep.vtx_ch,
                    vtx_power_label(s_rep.vtx_pwr));
     } else {
-        gfx_printf(g, 2, 29, "MSP[%s] FC LINK OK", status_tag(s_rep.msp_status));
+        gfx_printf(g, 2, 29, "MSP[%s] FC LINK OK", triage_status_tag(s_rep.msp_status));
     }
 
-    /* Row 4: BUS */
     if (s_rep.bat_short || s_rep.i2c_count > 32U) {
-        gfx_printf(g, 2, 38, "BUS[%s] BUS SHORT!", status_tag(s_rep.bus_status));
+        gfx_printf(g, 2, 38, "BUS[%s] BUS SHORT!", triage_status_tag(s_rep.bus_status));
     } else if (s_rep.bus_status == TRIAGE_FAIL) {
-        gfx_printf(g, 2, 38, "BUS[%s] SILENT BUS", status_tag(s_rep.bus_status));
+        gfx_printf(g, 2, 38, "BUS[%s] SILENT BUS", triage_status_tag(s_rep.bus_status));
     } else {
         gfx_printf(g, 2, 38, "BUS[%s] %uI2C %s",
-                   status_tag(s_rep.bus_status),
+                   triage_status_tag(s_rep.bus_status),
                    (unsigned)s_rep.i2c_count,
                    s_rep.uart_active ? "+UART" : "NO-U");
     }
 
-    /* Actionable fault hint bar */
-    gfx_hline(g, 0, 47, HAL_DISPLAY_W, true);
-    if (s_rep.overall == TRIAGE_FAIL) {
-        gfx_fill_rect(g, 0, 48, HAL_DISPLAY_W, 9, true);
-        gfx_draw_str_inv(g, 2, 49, s_rep.hint);
-    } else {
-        gfx_draw_str(g, 2, 49, s_rep.hint);
-    }
-
-    gfx_draw_str(g, 2, 57, "ENT:RESCAN  BK:MENU");
+    gfx_printf(g, 2, 46, "SCORE:%3u%% %s", (unsigned)s_rep.health_score, s_rep.verdict);
+    gfx_draw_context_strip(g, "ENT:SCAN", "U/D:SCORE");
 }
 
 const triage_report_t *app_triage_get_report(void) {
@@ -1915,25 +2297,28 @@ bool msp_parse_byte(msp_parser_t *p, uint8_t b, msp_frame_t *out) {
 /* ==================== MSP App State ==================== */
 typedef enum {
     MSP_VIEW_ATTITUDE = 0,
-    MSP_VIEW_PID = 1,
-    MSP_VIEW_VTX = 2,
-    MSP_VIEW_SAVE = 3,
-    MSP_VIEW_COUNT = 4
+    MSP_VIEW_PID      = 1,
+    MSP_VIEW_PRESETS  = 2,
+    MSP_VIEW_VTX      = 3,
+    MSP_VIEW_SAVE     = 4,
+    MSP_VIEW_COUNT    = 5
 } msp_view_t;
 
-static msp_parser_t s_parser;
-static msp_view_t s_view;
+static msp_parser_t s_msp_parser_app;
+static msp_view_t s_msp_view;
 static int16_t s_roll_ddeg;   /* 0.1 deg */
 static int16_t s_pitch_ddeg;  /* 0.1 deg */
 static int16_t s_yaw_deg;     /* 1 deg */
 static uint8_t s_pid[9];      /* R(P,I,D), P(P,I,D), Y(P,I,D) */
 static uint8_t s_vtx_band;    /* 1..5: A,B,E,F,R */
 static uint8_t s_vtx_ch;      /* 1..8 */
-static uint8_t s_vtx_pwr;     /* 1..4: 25,100,200,400mW */
-static int s_cursor;
-static bool s_editing;
-static uint32_t s_last_poll_ms;
-static uint32_t s_rx_frames;
+static uint8_t s_vtx_pwr;     /* 1..5: 25,100,200,400,800mW */
+static uint8_t s_preset_idx;
+static int s_msp_cursor;
+static bool s_msp_editing;
+static bool s_msp_hold_latched;
+static uint32_t s_msp_last_poll_ms;
+static uint32_t s_msp_rx_frames;
 
 static void msp_send_req(uint8_t cmd, const uint8_t *payload, uint8_t size) {
     uint8_t buf[MSP_MAX_PAYLOAD + 8];
@@ -1947,7 +2332,7 @@ static void on_msp_save_confirm(bool confirmed) {
     if (confirmed) {
         msp_send_req(MSP_CMD_EEPROM_WRITE, NULL, 0);
         hal_buzzer_tone(2000, 80);
-        ui_toast_show("SAVED", 1200);
+        ui_toast_show("EEPROM SAVED", 1200);
     }
 }
 
@@ -1959,9 +2344,40 @@ static void on_msp_reboot_confirm(bool confirmed) {
     }
 }
 
+bool app_msp_apply_preset(size_t preset_idx) {
+    const fpv_rate_preset_t *p = fpv_rate_preset_get(preset_idx);
+    if (!p) {
+        return false;
+    }
+    s_preset_idx = (uint8_t)preset_idx;
+    /* Roll PID */
+    s_pid[0] = p->pid_p;
+    s_pid[1] = p->pid_i;
+    s_pid[2] = p->pid_d;
+    /* Pitch PID (+2 P, +4 I, +2 D typical quad balance) */
+    s_pid[3] = (uint8_t)((p->pid_p + 2U <= 200U) ? (p->pid_p + 2U) : 200U);
+    s_pid[4] = (uint8_t)((p->pid_i + 4U <= 200U) ? (p->pid_i + 4U) : 200U);
+    s_pid[5] = (uint8_t)((p->pid_d + 2U <= 200U) ? (p->pid_d + 2U) : 200U);
+    /* Yaw PID */
+    s_pid[6] = p->pid_p;
+    s_pid[7] = p->pid_i;
+    s_pid[8] = 0U;
+    msp_send_req(MSP_CMD_SET_PID, s_pid, 9U);
+    return true;
+}
+
+uint8_t app_msp_get_preset_idx(void) {
+    return s_preset_idx;
+}
+
+void app_msp_get_pid(uint8_t out_pid[9]) {
+    if (!out_pid) return;
+    memcpy(out_pid, s_pid, 9U);
+}
+
 void app_msp_init(void) {
-    msp_parser_init(&s_parser);
-    s_view = MSP_VIEW_ATTITUDE;
+    msp_parser_init(&s_msp_parser_app);
+    s_msp_view = MSP_VIEW_ATTITUDE;
     s_roll_ddeg = 0;
     s_pitch_ddeg = 0;
     s_yaw_deg = 0;
@@ -1971,21 +2387,25 @@ void app_msp_init(void) {
     s_vtx_band = 5; /* Raceband */
     s_vtx_ch = 1;
     s_vtx_pwr = 2;  /* 100mW */
-    s_cursor = 0;
-    s_editing = false;
-    s_last_poll_ms = 0;
-    s_rx_frames = 0;
+    s_preset_idx = 1; /* Freestyle default */
+    s_msp_cursor = 0;
+    s_msp_editing = false;
+    s_msp_hold_latched = false;
+    s_msp_last_poll_ms = 0;
+    s_msp_rx_frames = 0;
 }
 
 void app_msp_enter(void) {
-    s_cursor = 0;
-    s_editing = false;
+    s_msp_view = MSP_VIEW_ATTITUDE;
+    s_msp_cursor = 0;
+    s_msp_editing = false;
+    s_msp_hold_latched = false;
     msp_send_req(MSP_CMD_PID, NULL, 0);
     msp_send_req(MSP_CMD_VTX_CONFIG, NULL, 0);
 }
 
 static void msp_handle_frame(const msp_frame_t *f) {
-    s_rx_frames++;
+    s_msp_rx_frames++;
     if (f->cmd == MSP_CMD_ATTITUDE && f->size >= 6U) {
         s_roll_ddeg  = (int16_t)((uint16_t)f->payload[0] | ((uint16_t)f->payload[1] << 8));
         s_pitch_ddeg = (int16_t)((uint16_t)f->payload[2] | ((uint16_t)f->payload[3] << 8));
@@ -1995,7 +2415,7 @@ static void msp_handle_frame(const msp_frame_t *f) {
     } else if (f->cmd == MSP_CMD_VTX_CONFIG && f->size >= 4U) {
         s_vtx_band = (f->payload[1] >= 1U && f->payload[1] <= 5U) ? f->payload[1] : 5U;
         s_vtx_ch   = (f->payload[2] >= 1U && f->payload[2] <= 8U) ? f->payload[2] : 1U;
-        s_vtx_pwr  = (f->payload[3] >= 1U && f->payload[3] <= 4U) ? f->payload[3] : 1U;
+        s_vtx_pwr  = (f->payload[3] >= 1U && f->payload[3] <= 5U) ? f->payload[3] : 1U;
     }
 }
 
@@ -2004,60 +2424,87 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     uint8_t rx[64];
     size_t n, i;
     msp_frame_t frame;
+    uint32_t ent_held = hal_btn_held_ms(HAL_BTN_ENTER);
 
     (void)back;
 
-    if ((now_ms - s_last_poll_ms) >= 100U) {
-        s_last_poll_ms = now_ms;
+    if (!hal_btn_is_down(HAL_BTN_ENTER)) {
+        s_msp_hold_latched = false;
+    }
+
+    if ((now_ms - s_msp_last_poll_ms) >= 100U) {
+        s_msp_last_poll_ms = now_ms;
         msp_send_req(MSP_CMD_ATTITUDE, NULL, 0);
     }
 
     n = hal_msp_read(rx, sizeof(rx));
     for (i = 0; i < n; i++) {
-        if (msp_parse_byte(&s_parser, rx[i], &frame)) {
+        if (msp_parse_byte(&s_msp_parser_app, rx[i], &frame)) {
             msp_handle_frame(&frame);
         }
     }
 
-    if (s_view == MSP_VIEW_ATTITUDE) {
-        if (down == HAL_EVT_PRESS) { s_view = MSP_VIEW_PID; s_cursor = 0; s_editing = false; }
-        else if (up == HAL_EVT_PRESS) { s_view = MSP_VIEW_SAVE; s_cursor = 0; s_editing = false; }
+    if (s_msp_view == MSP_VIEW_ATTITUDE) {
+        if (down == HAL_EVT_PRESS) { s_msp_view = MSP_VIEW_PID; s_msp_cursor = 0; s_msp_editing = false; }
+        else if (up == HAL_EVT_PRESS) { s_msp_view = MSP_VIEW_SAVE; s_msp_cursor = 0; s_msp_editing = false; }
         else if (enter == HAL_EVT_PRESS) {
             msp_send_req(MSP_CMD_PID, NULL, 0);
             msp_send_req(MSP_CMD_VTX_CONFIG, NULL, 0);
             ui_toast_show("MSP SYNCED", 900);
         }
-    } else if (s_view == MSP_VIEW_PID) {
-        if (s_editing) {
-            if (up == HAL_EVT_PRESS && s_pid[s_cursor] < 200U) { s_pid[s_cursor]++; }
-            if (down == HAL_EVT_PRESS && s_pid[s_cursor] > 0U) { s_pid[s_cursor]--; }
+    } else if (s_msp_view == MSP_VIEW_PID) {
+        if (s_msp_editing) {
+            if (up == HAL_EVT_PRESS && s_pid[s_msp_cursor] < 200U) { s_pid[s_msp_cursor]++; }
+            if (down == HAL_EVT_PRESS && s_pid[s_msp_cursor] > 0U) { s_pid[s_msp_cursor]--; }
             if (enter == HAL_EVT_PRESS) {
-                s_editing = false;
+                s_msp_editing = false;
                 msp_send_req(MSP_CMD_SET_PID, s_pid, 9U);
                 ui_toast_show("PID SENT", 800);
             }
         } else {
             if (down == HAL_EVT_PRESS) {
-                if (s_cursor < 8) { s_cursor++; }
-                else { s_view = MSP_VIEW_VTX; s_cursor = 0; }
+                if (s_msp_cursor < 8) { s_msp_cursor++; }
+                else { s_msp_view = MSP_VIEW_PRESETS; s_msp_cursor = (int)s_preset_idx; }
             } else if (up == HAL_EVT_PRESS) {
-                if (s_cursor > 0) { s_cursor--; }
-                else { s_view = MSP_VIEW_ATTITUDE; s_cursor = 0; }
+                if (s_msp_cursor > 0) { s_msp_cursor--; }
+                else { s_msp_view = MSP_VIEW_ATTITUDE; s_msp_cursor = 0; }
             } else if (enter == HAL_EVT_PRESS) {
-                s_editing = true;
+                s_msp_editing = true;
             }
         }
-    } else if (s_view == MSP_VIEW_VTX) {
-        if (s_editing) {
-            if (s_cursor == 0) {
+    } else if (s_msp_view == MSP_VIEW_PRESETS) {
+        int cnt = (int)fpv_rate_preset_count();
+        if (down == HAL_EVT_PRESS) {
+            if (s_msp_cursor + 1 < cnt) {
+                s_msp_cursor++;
+            } else {
+                s_msp_view = MSP_VIEW_VTX;
+                s_msp_cursor = 0;
+            }
+        } else if (up == HAL_EVT_PRESS) {
+            if (s_msp_cursor > 0) {
+                s_msp_cursor--;
+            } else {
+                s_msp_view = MSP_VIEW_PID;
+                s_msp_cursor = 8;
+            }
+        } else if (enter == HAL_EVT_PRESS) {
+            if (app_msp_apply_preset((size_t)s_msp_cursor)) {
+                hal_buzzer_tone(2150, 35);
+                ui_toast_show("PRESET APPLIED", 900);
+            }
+        }
+    } else if (s_msp_view == MSP_VIEW_VTX) {
+        if (s_msp_editing) {
+            if (s_msp_cursor == 0) {
                 if (up == HAL_EVT_PRESS) s_vtx_band = (uint8_t)((s_vtx_band % 5U) + 1U);
                 if (down == HAL_EVT_PRESS) s_vtx_band = (uint8_t)((s_vtx_band == 1U) ? 5U : (s_vtx_band - 1U));
-            } else if (s_cursor == 1) {
+            } else if (s_msp_cursor == 1) {
                 if (up == HAL_EVT_PRESS) s_vtx_ch = (uint8_t)((s_vtx_ch % 8U) + 1U);
                 if (down == HAL_EVT_PRESS) s_vtx_ch = (uint8_t)((s_vtx_ch == 1U) ? 8U : (s_vtx_ch - 1U));
             } else {
-                if (up == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr % 4U) + 1U);
-                if (down == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr == 1U) ? 4U : (s_vtx_pwr - 1U));
+                if (up == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr % 5U) + 1U);
+                if (down == HAL_EVT_PRESS) s_vtx_pwr = (uint8_t)((s_vtx_pwr == 1U) ? 5U : (s_vtx_pwr - 1U));
             }
             if (enter == HAL_EVT_PRESS) {
                 uint8_t cfg[4];
@@ -2066,29 +2513,41 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                 cfg[2] = s_vtx_pwr;
                 cfg[3] = 0U;
                 msp_send_req(MSP_CMD_SET_VTX_CONFIG, cfg, 4U);
-                s_editing = false;
+                s_msp_editing = false;
                 ui_toast_show("VTX UPDATED", 900);
             }
         } else {
             if (down == HAL_EVT_PRESS) {
-                if (s_cursor < 2) s_cursor++;
-                else { s_view = MSP_VIEW_SAVE; s_cursor = 0; }
+                if (s_msp_cursor < 2) s_msp_cursor++;
+                else { s_msp_view = MSP_VIEW_SAVE; s_msp_cursor = 0; }
             } else if (up == HAL_EVT_PRESS) {
-                if (s_cursor > 0) s_cursor--;
-                else { s_view = MSP_VIEW_PID; s_cursor = 8; }
+                if (s_msp_cursor > 0) s_msp_cursor--;
+                else {
+                    s_msp_view = MSP_VIEW_PRESETS;
+                    s_msp_cursor = (int)fpv_rate_preset_count() - 1;
+                }
             } else if (enter == HAL_EVT_PRESS) {
-                s_editing = true;
+                s_msp_editing = true;
             }
         }
-    } else if (s_view == MSP_VIEW_SAVE) {
+    } else if (s_msp_view == MSP_VIEW_SAVE) {
+        if (ent_held >= 1200U && !s_msp_hold_latched) {
+            s_msp_hold_latched = true;
+            if (s_msp_cursor == 0) {
+                on_msp_save_confirm(true);
+            } else {
+                on_msp_reboot_confirm(true);
+            }
+            return;
+        }
         if (down == HAL_EVT_PRESS) {
-            if (s_cursor < 1) s_cursor++;
-            else { s_view = MSP_VIEW_ATTITUDE; s_cursor = 0; }
+            if (s_msp_cursor < 1) s_msp_cursor++;
+            else { s_msp_view = MSP_VIEW_ATTITUDE; s_msp_cursor = 0; }
         } else if (up == HAL_EVT_PRESS) {
-            if (s_cursor > 0) s_cursor--;
-            else { s_view = MSP_VIEW_VTX; s_cursor = 2; }
+            if (s_msp_cursor > 0) s_msp_cursor--;
+            else { s_msp_view = MSP_VIEW_VTX; s_msp_cursor = 2; }
         } else if (enter == HAL_EVT_PRESS) {
-            if (s_cursor == 0) {
+            if (s_msp_cursor == 0) {
                 ui_modal_open("EEPROM SAVE", "Write FC config?", on_msp_save_confirm);
             } else {
                 ui_modal_open("FC REBOOT", "Reboot flightctl?", on_msp_reboot_confirm);
@@ -2098,61 +2557,85 @@ void app_msp_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
 }
 
 void app_msp_render(gfx_t *g, uint32_t now_ms) {
-    static const char kBands[] = " ABEFR";
-    static const uint16_t kPwrMw[5] = {0, 25, 100, 200, 400};
     (void)now_ms;
 
-    if (s_view == MSP_VIEW_ATTITUDE) {
-        gfx_draw_str(g, 2, 12, "MSP ATT");
-        gfx_printf(g, 2, 22, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
-        gfx_printf(g, 2, 32, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
-        gfx_printf(g, 2, 42, "Y:%4d", s_yaw_deg);
-        gfx_printf(g, 2, 54, "RX:%lu", (unsigned long)s_rx_frames);
+    if (s_msp_view == MSP_VIEW_ATTITUDE) {
+        gfx_draw_badge(g, 2, 11, "HORIZON", false);
+        gfx_printf(g, 2, 23, "R:%+4d.%d", s_roll_ddeg / 10, (s_roll_ddeg < 0 ? -s_roll_ddeg : s_roll_ddeg) % 10);
+        gfx_printf(g, 2, 33, "P:%+4d.%d", s_pitch_ddeg / 10, (s_pitch_ddeg < 0 ? -s_pitch_ddeg : s_pitch_ddeg) % 10);
+        gfx_printf(g, 2, 43, "Y:%4d", s_yaw_deg);
 
         /* Commercial 2D Artificial Horizon with pitch ladder & roll bank */
-        gfx_horizon(g, 66, 12, 60, 42, s_roll_ddeg, s_pitch_ddeg);
-        gfx_draw_str(g, 68, 56, "DN:PID E:S");
-    } else if (s_view == MSP_VIEW_PID) {
+        gfx_horizon(g, 66, 11, 60, 42, s_roll_ddeg, s_pitch_ddeg);
+        gfx_draw_context_strip(g, "DN:PID", "ENT:SYNC");
+    } else if (s_msp_view == MSP_VIEW_PID) {
         static const char *kAxis[3] = {"ROL", "PIT", "YAW"};
         int r;
-        gfx_draw_str(g, 2, 12, s_editing ? "MSP PID [EDIT]" : "MSP PID TUNER");
-        gfx_draw_str(g, 28, 22, "P    I    D");
+        gfx_draw_str(g, 2, 11, s_msp_editing ? "PID [EDIT]" : "PID TUNER");
+        gfx_draw_str(g, 28, 20, "P    I    D");
         for (r = 0; r < 3; r++) {
-            int y = 31 + r * 10;
+            int y = 29 + r * 9;
             int c;
             gfx_draw_str(g, 2, y, kAxis[r]);
             for (c = 0; c < 3; c++) {
                 int idx = r * 3 + c;
                 int x = 24 + c * 32;
-                if (idx == s_cursor) {
+                if (idx == s_msp_cursor) {
                     gfx_printf_inv(g, x, y, "%3u", (unsigned)s_pid[idx]);
                 } else {
                     gfx_printf(g, x, y, "%3u", (unsigned)s_pid[idx]);
                 }
             }
         }
-    } else if (s_view == MSP_VIEW_VTX) {
-        char band_c = (s_vtx_band >= 1U && s_vtx_band <= 5U) ? kBands[s_vtx_band] : 'R';
-        uint16_t pwr = (s_vtx_pwr >= 1U && s_vtx_pwr <= 4U) ? kPwrMw[s_vtx_pwr] : 25U;
-        gfx_draw_str(g, 2, 12, s_editing ? "MSP VTX [EDIT]" : "MSP VTX CONFIG");
+        gfx_draw_context_strip(g, s_msp_editing ? "U/D:VAL" : "U/D:CELL", s_msp_editing ? "ENT:SEND" : "ENT:EDIT");
+    } else if (s_msp_view == MSP_VIEW_PRESETS) {
+        const fpv_rate_preset_t *p = fpv_rate_preset_get((size_t)s_msp_cursor);
+        gfx_draw_str(g, 2, 11, "RATE/PID PRESET");
+        if (p) {
+            bool active = (s_msp_cursor == (int)s_preset_idx);
+            gfx_draw_badge(g, 2, 21, p->name, true);
+            if (active) {
+                gfx_draw_badge(g, 74, 21, "ACTIVE", false);
+            }
+            gfx_printf(g, 2, 33, "MAX:%3ud/s EXP:%2u", (unsigned)p->max_deg_s, (unsigned)p->expo);
+            gfx_printf(g, 2, 43, "PID:%2u/%2u/%2u RC:%3u",
+                       (unsigned)p->pid_p, (unsigned)p->pid_i,
+                       (unsigned)p->pid_d, (unsigned)p->rc_rate);
+        }
+        gfx_draw_context_strip(g, "U/D:NEXT", "ENT:APPLY");
+    } else if (s_msp_view == MSP_VIEW_VTX) {
+        uint16_t freq = vtx_band_freq_mhz(s_vtx_band, s_vtx_ch);
+        gfx_printf(g, 2, 11, "%s %uMHz",
+                   s_msp_editing ? "VTX [ED]" : "MSP VTX ",
+                   (unsigned)freq);
 
-        if (s_cursor == 0) gfx_printf_inv(g, 4, 24, "BAND : %c      ", band_c);
-        else               gfx_printf(g, 4, 24,     "BAND : %c", band_c);
+        if (s_msp_cursor == 0) gfx_printf_inv(g, 4, 22, "BAND : %s (%-8s)", vtx_band_label(s_vtx_band), vtx_band_name(s_vtx_band));
+        else                   gfx_printf(g, 4, 22,     "BAND : %s (%s)", vtx_band_label(s_vtx_band), vtx_band_name(s_vtx_band));
 
-        if (s_cursor == 1) gfx_printf_inv(g, 4, 35, "CHAN : %u      ", (unsigned)s_vtx_ch);
-        else               gfx_printf(g, 4, 35,     "CHAN : %u", (unsigned)s_vtx_ch);
+        if (s_msp_cursor == 1) gfx_printf_inv(g, 4, 33, "CHAN : CH%u         ", (unsigned)s_vtx_ch);
+        else                   gfx_printf(g, 4, 33,     "CHAN : CH%u", (unsigned)s_vtx_ch);
 
-        if (s_cursor == 2) gfx_printf_inv(g, 4, 46, "POWER: %umW   ", (unsigned)pwr);
-        else               gfx_printf(g, 4, 46,     "POWER: %umW", (unsigned)pwr);
+        if (s_msp_cursor == 2) gfx_printf_inv(g, 4, 44, "POWER: %-6s      ", vtx_power_label(s_vtx_pwr));
+        else                   gfx_printf(g, 4, 44,     "POWER: %s", vtx_power_label(s_vtx_pwr));
+
+        gfx_draw_context_strip(g, s_msp_editing ? "U/D:VAL" : "U/D:ROW", s_msp_editing ? "ENT:SET" : "ENT:EDIT");
     } else {
-        gfx_draw_str(g, 2, 12, "MSP SAVE / REBOOT");
-        if (s_cursor == 0) gfx_draw_str_inv(g, 4, 26, "> SAVE TO EEPROM  ");
-        else               gfx_draw_str(g, 4, 26,     "  SAVE TO EEPROM  ");
+        gfx_draw_str(g, 2, 11, "FC SAVE / REBOOT");
+        if (s_msp_cursor == 0) {
+            gfx_fill_round_rect(g, 2, 23, 124, 10, true);
+            gfx_draw_str_inv(g, 6, 25, "> SAVE TO EEPROM");
+        } else {
+            gfx_draw_str(g, 6, 25, "  SAVE TO EEPROM");
+        }
 
-        if (s_cursor == 1) gfx_draw_str_inv(g, 4, 38, "> REBOOT FLIGHTCTL");
-        else               gfx_draw_str(g, 4, 38,     "  REBOOT FLIGHTCTL");
+        if (s_msp_cursor == 1) {
+            gfx_fill_round_rect(g, 2, 36, 124, 10, true);
+            gfx_draw_str_inv(g, 6, 38, "> REBOOT FLIGHTCTL");
+        } else {
+            gfx_draw_str(g, 6, 38, "  REBOOT FLIGHTCTL");
+        }
 
-        gfx_draw_str(g, 4, 53, "ENT:CONFIRM  UP/DN");
+        gfx_draw_context_strip(g, "ENT:ASK", "HLD:EXEC");
     }
 }
 
@@ -2267,13 +2750,9 @@ void crsf_pack_channels(const uint16_t ch_us[16], uint8_t payload[22]) {
 static crsf_parser_t s_crsf;
 static uint16_t s_ch[16];
 static crsf_link_stats_t s_link;
-static int s_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
-static uint32_t s_pkts;
-
-static uint16_t rf_mode_to_hz(uint8_t mode) {
-    static const uint16_t kRates[8] = {4, 50, 150, 250, 500, 1000, 333, 100};
-    return (mode < 8U) ? kRates[mode] : 250U;
-}
+static int s_crsf_page; /* 0: DUAL STICKS, 1: CH1-8, 2: CH9-16, 3: LINK STATS */
+static uint32_t s_crsf_pkts;
+static uint32_t s_crsf_last_rx_ms;
 
 void app_crsf_init(void) {
     int i;
@@ -2286,12 +2765,13 @@ void app_crsf_init(void) {
     s_link.snr_db = 9;
     s_link.rf_mode = 3;
     s_link.pkt_rate_hz = 250;
-    s_page = 0;
-    s_pkts = 0;
+    s_crsf_page = 0;
+    s_crsf_pkts = 0;
+    s_crsf_last_rx_ms = 0;
 }
 
 void app_crsf_enter(void) {
-    s_page = 0;
+    s_crsf_page = 0;
 }
 
 void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
@@ -2300,14 +2780,13 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
     size_t n, i;
     crsf_frame_t frame;
 
-    (void)now_ms;
-    (void)enter;
     (void)back;
 
     n = hal_crsf_read(rx, sizeof(rx));
     for (i = 0; i < n; i++) {
         if (crsf_parse_byte(&s_crsf, rx[i], &frame)) {
-            s_pkts++;
+            s_crsf_pkts++;
+            s_crsf_last_rx_ms = now_ms;
             if (frame.type == CRSF_FRAMETYPE_RC_CHANNELS && frame.payload_len >= 22U) {
                 crsf_unpack_channels(frame.payload, s_ch);
             } else if (frame.type == CRSF_FRAMETYPE_LINK_STATS && frame.payload_len >= 7U) {
@@ -2315,72 +2794,71 @@ void app_crsf_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                 s_link.lq_pct = frame.payload[2];
                 s_link.snr_db = (int8_t)frame.payload[3];
                 s_link.rf_mode = frame.payload[5];
-                s_link.pkt_rate_hz = rf_mode_to_hz(s_link.rf_mode);
+                s_link.pkt_rate_hz = crsf_rf_mode_hz(s_link.rf_mode);
                 s_link.tx_pwr_idx = frame.payload[6];
             }
         }
     }
 
-    if (down == HAL_EVT_PRESS) {
-        s_page = (s_page + 1) % 4;
+    if (down == HAL_EVT_PRESS || enter == HAL_EVT_PRESS) {
+        s_crsf_page = (s_crsf_page + 1) % 4;
     } else if (up == HAL_EVT_PRESS) {
-        s_page = (s_page + 3) % 4;
+        s_crsf_page = (s_crsf_page + 3) % 4;
     }
 }
 
 void app_crsf_render(gfx_t *g, uint32_t now_ms) {
     int i;
-    (void)now_ms;
+    bool active = (s_crsf_pkts > 0U && (now_ms - s_crsf_last_rx_ms) <= 1500U);
+    link_grade_t grade = crsf_grade_link(s_link.lq_pct, s_link.rssi_dbm, s_link.snr_db, active);
+    const char *grade_str = crsf_grade_label(grade);
 
-    if (s_page == 0) {
-        /* Dual-stick Mode 2 visualization + live RF telemetry */
-        gfx_stick_box(g, 2, 12, 36, (int)s_ch[3], (int)s_ch[2], "T/Y");
-        gfx_stick_box(g, 42, 12, 36, (int)s_ch[0], (int)s_ch[1], "R/P");
+    if (s_crsf_page == 0) {
+        /* Dual-stick Mode 2 visualization + live RF telemetry + Link Grade pill */
+        gfx_stick_box(g, 2, 11, 35, (int)s_ch[3], (int)s_ch[2], "T/Y");
+        gfx_stick_box(g, 41, 11, 35, (int)s_ch[0], (int)s_ch[1], "R/P");
 
-        gfx_printf(g, 82, 12, "LQ:%3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 82, 21, 44, 6, (int)s_link.lq_pct);
-        gfx_printf(g, 82, 30, "%4ddB", (int)s_link.rssi_dbm);
-        gfx_printf(g, 82, 39, "SN:%+3d", (int)s_link.snr_db);
-        gfx_printf(g, 82, 48, "%3u Hz", (unsigned)s_link.pkt_rate_hz);
-        if (s_link.lq_pct < 70U) {
-            gfx_draw_str_inv(g, 82, 56, " LOW LQ");
-        } else {
-            gfx_draw_str(g, 84, 56, "DN:CH1");
-        }
-    } else if (s_page == 1 || s_page == 2) {
-        int base = (s_page - 1) * 8;
-        gfx_printf(g, 2, 12, "ELRS CH%d-%d LQ:%u%%", base + 1, base + 8, (unsigned)s_link.lq_pct);
+        gfx_draw_badge(g, 82, 11, grade_str, (grade >= LINK_GRADE_WEAK));
+        gfx_printf(g, 82, 22, "LQ:%3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar_ticks(g, 82, 30, 44, 6, (int)s_link.lq_pct, 4);
+        gfx_printf(g, 82, 38, "%4ddB", (int)s_link.rssi_dbm);
+        gfx_printf(g, 82, 47, "%3uHz", (unsigned)s_link.pkt_rate_hz);
+        gfx_draw_context_strip(g, "U/D:PAGE", "BK:MENU");
+    } else if (s_crsf_page == 1 || s_crsf_page == 2) {
+        int base = (s_crsf_page - 1) * 8;
+        gfx_printf(g, 2, 11, "ELRS CH%d-%d %s", base + 1, base + 8, grade_str);
         for (i = 0; i < 8; i++) {
             int col = (i < 4) ? 0 : 1;
             int row = i % 4;
             int x = col * 64 + 2;
-            int y = 23 + row * 10;
+            int y = 21 + row * 8;
             gfx_printf(g, x, y, "%2d", base + i + 1);
-            gfx_bar_graph(g, x + 14, y, 46, 7, (int)s_ch[base + i], 1000, 2000);
+            gfx_bar_graph(g, x + 14, y, 46, 6, (int)s_ch[base + i], 1000, 2000);
         }
+        gfx_draw_context_strip(g, "U/D:PAGE", "BK:MENU");
     } else {
         int rssi_pct = ((int)s_link.rssi_dbm + 120) * 100 / 90;
         int snr_pct = ((int)s_link.snr_db + 10) * 100 / 25;
+        int margin_db = crsf_link_margin_db(s_link.rssi_dbm, s_link.pkt_rate_hz);
         if (rssi_pct < 0) rssi_pct = 0;
         if (rssi_pct > 100) rssi_pct = 100;
         if (snr_pct < 0) snr_pct = 0;
         if (snr_pct > 100) snr_pct = 100;
 
-        if (s_link.lq_pct < 70U) {
-            gfx_draw_str_inv(g, 2, 11, " ELRS LINK FAULT! ");
-        } else {
-            gfx_printf(g, 2, 11, "ELRS LINK  %uHz", (unsigned)s_link.pkt_rate_hz);
-        }
-        gfx_printf(g, 2, 22, "LQ  %3u%%", (unsigned)s_link.lq_pct);
-        gfx_progress_bar(g, 56, 22, 70, 7, (int)s_link.lq_pct);
+        gfx_draw_badge(g, 2, 11, grade_str, (grade >= LINK_GRADE_WEAK));
+        gfx_printf(g, 34, 12, "%3uHz MGN:%+2ddB",
+                   (unsigned)s_link.pkt_rate_hz, margin_db);
 
-        gfx_printf(g, 2, 33, "RS %4d", (int)s_link.rssi_dbm);
-        gfx_progress_bar(g, 56, 33, 70, 7, rssi_pct);
+        gfx_printf(g, 2, 22, "LQ %3u%%", (unsigned)s_link.lq_pct);
+        gfx_progress_bar_ticks(g, 52, 22, 74, 7, (int)s_link.lq_pct, 4);
 
-        gfx_printf(g, 2, 44, "SN %+3ddB", (int)s_link.snr_db);
-        gfx_progress_bar(g, 56, 44, 70, 7, snr_pct);
+        gfx_printf(g, 2, 32, "RS %4d", (int)s_link.rssi_dbm);
+        gfx_progress_bar_ticks(g, 52, 32, 74, 7, rssi_pct, 4);
 
-        gfx_printf(g, 2, 55, "PKTS:%lu  DN:STK", (unsigned long)s_pkts);
+        gfx_printf(g, 2, 42, "SN %+3ddB", (int)s_link.snr_db);
+        gfx_progress_bar_ticks(g, 52, 42, 74, 7, snr_pct, 4);
+
+        gfx_draw_context_strip(g, "U/D:STICKS", "BK:MENU");
     }
 }
 
@@ -2558,20 +3036,23 @@ void app_pwm_render(gfx_t *g, uint32_t now_ms) {
         int pct = (int)((held * 100U) / PWM_ARM_HOLD_MS);
         if (pct > 100) pct = 100;
 
-        gfx_printf(g, 2, 12, "SAFE/DISARMED %3uHz", (unsigned)s_freq_hz);
+        gfx_draw_badge(g, 2, 11, "SAFE/DISARMED", false);
+        gfx_printf(g, 92, 12, "%3uHz", (unsigned)s_freq_hz);
         gfx_printf(g, 2, 23, "MODE:%s CLAMP 900-2100", kModeStr[s_mode]);
-        gfx_draw_str(g, 2, 35, "HOLD ENTER 1.5s TO ARM");
-        gfx_progress_bar(g, 2, 46, 124, 10, pct);
+        gfx_draw_str(g, 2, 34, "HOLD ENTER 1.5s TO ARM");
+        gfx_progress_bar_ticks(g, 2, 44, 124, 9, pct, 4);
+        gfx_draw_context_strip(g, "UP:HZ DN:MD", "HLD:ARM");
     } else {
         gfx_printf_inv(g, 2, 11, " ARMED %s %3uHz %4u ",
                        kModeStr[s_mode], (unsigned)s_freq_hz, (unsigned)s_pulse_us);
-        gfx_wave_draw(g, &s_pwm_wave, 2, 22, 124, 31, (int32_t)PWM_MIN_US, (int32_t)PWM_MAX_US, false, "u");
-        gfx_draw_str(g, 2, 56, "UP/DN:US HLD:SAFE BK");
+        gfx_wave_draw(g, &s_pwm_wave, 2, 21, 124, 32, (int32_t)PWM_MIN_US, (int32_t)PWM_MAX_US, false, "u");
+        gfx_draw_context_strip(g, "U/D:US HLD:DIS", "BK:SAFE");
     }
 }
 
 
 /* ==================== firmware/src/apps/app_lipo.c ==================== */
+#include <stdio.h>
 
 uint8_t lipo_detect_cells(uint32_t pack_mv) {
     /* Non-overlapping 1S-6S LiPo/LiHV windows (2.8V..4.35V per cell) */
@@ -2600,6 +3081,23 @@ int lipo_soc_percent(uint32_t cell_mv) {
     return (int)(((cell_mv - 3300U) * 100U) / 900U);
 }
 
+const char *lipo_chem_label(uint32_t cell_mv) {
+    if (cell_mv > 4220U) {
+        return "LiHV";
+    }
+    return "LiPo";
+}
+
+const char *lipo_storage_action(int32_t delta_mv) {
+    if (delta_mv > 30) {
+        return "DISCHG";
+    }
+    if (delta_mv < -30) {
+        return "CHARGE";
+    }
+    return "STOR OK";
+}
+
 /* ==================== LiPo App State ==================== */
 typedef enum {
     LIPO_VIEW_MONITOR = 0,
@@ -2608,36 +3106,48 @@ typedef enum {
     LIPO_VIEW_COUNT   = 3
 } lipo_view_t;
 
-static lipo_view_t s_view;
+static lipo_view_t s_lipo_view;
 static uint32_t s_pack_mv;
 static uint16_t s_cont_ohm;
 static uint32_t s_cycles;
 static uint32_t s_last_beep_ms;
 static uint32_t s_last_wave_ms;
 static bool s_prev_short;
+static bool s_cyc_reset_latched;
 static gfx_wave_t s_vbat_wave;
 
+uint32_t app_lipo_get_sag_mv(void) {
+    int32_t lo = 0, hi = 0;
+    if (!gfx_wave_stats(&s_vbat_wave, &lo, &hi) || hi <= lo) {
+        return 0U;
+    }
+    return (uint32_t)(hi - lo);
+}
+
 void app_lipo_init(void) {
-    s_view = LIPO_VIEW_MONITOR;
+    s_lipo_view = LIPO_VIEW_MONITOR;
     s_pack_mv = 0;
     s_cont_ohm = 9999U;
     s_cycles = hal_nv_get_cycles();
     s_last_beep_ms = 0;
     s_last_wave_ms = 0;
     s_prev_short = false;
+    s_cyc_reset_latched = false;
     gfx_wave_init(&s_vbat_wave);
 }
 
 void app_lipo_enter(void) {
-    s_view = LIPO_VIEW_MONITOR;
+    s_lipo_view = LIPO_VIEW_MONITOR;
     s_cycles = hal_nv_get_cycles();
     s_last_wave_ms = 0;
     s_prev_short = false;
+    s_cyc_reset_latched = false;
     gfx_wave_init(&s_vbat_wave);
 }
 
 void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                    hal_btn_event_t enter, hal_btn_event_t back) {
+    uint32_t ent_held = hal_btn_held_ms(HAL_BTN_ENTER);
     (void)back;
 
     s_pack_mv = hal_adc_read_mv();
@@ -2648,25 +3158,32 @@ void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
         gfx_wave_push(&s_vbat_wave, (int32_t)s_pack_mv);
     }
 
-    if (enter == HAL_EVT_PRESS) {
-        s_view = (lipo_view_t)((s_view + 1) % LIPO_VIEW_COUNT);
-        if (s_view != LIPO_VIEW_CONT) {
+    if (!hal_btn_is_down(HAL_BTN_ENTER)) {
+        s_cyc_reset_latched = false;
+    }
+
+    /* Hold ENTER (~1.2s) resets persistent pack cycle counter safely */
+    if ((ent_held >= 1200U || enter == HAL_EVT_HOLD) && !s_cyc_reset_latched) {
+        s_cyc_reset_latched = true;
+        s_cycles = 0;
+        hal_nv_set_cycles(s_cycles);
+        hal_buzzer_tone(1900, 60);
+        ui_toast_show("CYCLES RESET", 900);
+    } else if (enter == HAL_EVT_PRESS) {
+        s_lipo_view = (lipo_view_t)((s_lipo_view + 1) % LIPO_VIEW_COUNT);
+        if (s_lipo_view != LIPO_VIEW_CONT) {
             hal_buzzer_stop();
         }
-        if (s_view == LIPO_VIEW_MONITOR) {
+        if (s_lipo_view == LIPO_VIEW_MONITOR) {
             ui_toast_show("LIPO MONITOR", 700);
-        } else if (s_view == LIPO_VIEW_WAVE) {
+        } else if (s_lipo_view == LIPO_VIEW_WAVE) {
             ui_toast_show("VBAT SCOPE", 700);
         } else {
             ui_toast_show("CONTINUITY ON", 700);
         }
-    } else if (enter == HAL_EVT_HOLD) {
-        s_cycles = 0;
-        hal_nv_set_cycles(s_cycles);
-        ui_toast_show("SAVED", 800);
     }
 
-    if (s_view == LIPO_VIEW_MONITOR) {
+    if (s_lipo_view == LIPO_VIEW_MONITOR) {
         if (up == HAL_EVT_PRESS) {
             s_cycles++;
             hal_nv_set_cycles(s_cycles);
@@ -2674,10 +3191,10 @@ void app_lipo_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
             s_cycles--;
             hal_nv_set_cycles(s_cycles);
         }
-    } else if (s_view == LIPO_VIEW_CONT) {
+    } else if (s_lipo_view == LIPO_VIEW_CONT) {
         bool is_short = (s_cont_ohm < 25U);
         if (is_short && !s_prev_short) {
-            ui_toast_show("FAULT", 900);
+            ui_toast_show("SHORT FAULT", 900);
         }
         s_prev_short = is_short;
         if (is_short) {
@@ -2696,35 +3213,38 @@ void app_lipo_render(gfx_t *g, uint32_t now_ms) {
     uint32_t cmv = lipo_cell_mv(s_pack_mv, cells);
     (void)now_ms;
 
-    if (s_view == LIPO_VIEW_CONT) {
+    if (s_lipo_view == LIPO_VIEW_CONT) {
         bool is_short = (s_cont_ohm < 25U);
-        gfx_draw_str(g, 2, 12, "CONTINUITY BEEPER");
+        gfx_draw_str(g, 2, 12, "CONTINUITY PROBE");
         if (is_short) {
-            gfx_draw_str_inv(g, 14, 24, " !! FAULT: SHORT !! ");
-            gfx_printf(g, 20, 39, "R = %u Ohm (BEEP)", (unsigned)s_cont_ohm);
+            gfx_draw_badge(g, 22, 23, "SHORT DETECTED", true);
+            gfx_printf(g, 18, 38, "R = %u Ohm (BEEP)", (unsigned)s_cont_ohm);
         } else {
-            gfx_draw_str(g, 26, 25, "OPEN CIRCUIT");
-            gfx_printf(g, 20, 39, "R > %u Ohm", (unsigned)s_cont_ohm);
+            gfx_draw_badge(g, 26, 23, "OPEN CIRCUIT", false);
+            gfx_printf(g, 24, 38, "R > %u Ohm", (unsigned)s_cont_ohm);
         }
-        gfx_draw_str(g, 2, 55, "ENT:MONITOR  BK:EXIT");
+        gfx_draw_context_strip(g, "ENT:MONITOR", "BK:EXIT");
         return;
     }
 
-    if (s_view == LIPO_VIEW_WAVE) {
+    if (s_lipo_view == LIPO_VIEW_WAVE) {
+        uint32_t sag_mv = app_lipo_get_sag_mv();
         bool low_cell = (cells > 0U && cmv < 3500U);
         if (low_cell) {
-            gfx_printf_inv(g, 2, 11, " LOW %uS %2lu.%02luV ",
+            gfx_printf_inv(g, 2, 11, "LOW %uS %2lu.%01luV SAG:%3lu",
                            (unsigned)cells,
                            (unsigned long)(s_pack_mv / 1000U),
-                           (unsigned long)((s_pack_mv % 1000U) / 10U));
+                           (unsigned long)((s_pack_mv % 1000U) / 100U),
+                           (unsigned long)sag_mv);
         } else {
-            gfx_printf(g, 2, 11, "VBAT %uS %2lu.%02luV",
+            gfx_printf(g, 2, 11, "%uS %2lu.%02luV SAG:%3lumV",
                        (unsigned)cells,
                        (unsigned long)(s_pack_mv / 1000U),
-                       (unsigned long)((s_pack_mv % 1000U) / 10U));
+                       (unsigned long)((s_pack_mv % 1000U) / 10U),
+                       (unsigned long)sag_mv);
         }
-        gfx_wave_draw(g, &s_vbat_wave, 2, 21, 124, 33, 0, 26000, true, "m");
-        gfx_draw_str(g, 2, 56, "ENT:CONT  BK:MENU");
+        gfx_wave_draw(g, &s_vbat_wave, 2, 20, 124, 33, 0, 26000, true, "m");
+        gfx_draw_context_strip(g, "ENT:CONT", "BK:MENU");
         return;
     }
 
@@ -2733,24 +3253,37 @@ void app_lipo_render(gfx_t *g, uint32_t now_ms) {
         int soc = lipo_soc_percent(cmv);
         int32_t abs_d = (delta < 0) ? -delta : delta;
         bool low_cell = (cells > 0U && cmv < 3500U);
+        char vbuf[12];
+        char badge[12];
 
-        if (low_cell) {
-            gfx_printf_inv(g, 2, 11, " LIPO %uS LOW! CYC:%lu ", (unsigned)cells, (unsigned long)s_cycles);
+        /* Hero large voltage readout on left */
+        snprintf(vbuf, sizeof(vbuf), "%2lu.%01luV",
+                 (unsigned long)(s_pack_mv / 1000U),
+                 (unsigned long)((s_pack_mv % 1000U) / 100U));
+        gfx_draw_num_lg(g, 2, 12, vbuf);
+
+        /* Chemistry + cell pill badge + cycle count on right */
+        if (cells > 0U) {
+            snprintf(badge, sizeof(badge), "%uS %s", (unsigned)cells, lipo_chem_label(cmv));
+            gfx_draw_badge(g, 58, 11, badge, low_cell);
         } else {
-            gfx_printf(g, 2, 11, "LIPO %uS  CYC:%lu", (unsigned)cells, (unsigned long)s_cycles);
+            gfx_draw_badge(g, 58, 11, "NO PACK", true);
         }
-        gfx_printf(g, 2, 22, "TOT:%2lu.%02luV  %u.%02uV/c",
-                   (unsigned long)(s_pack_mv / 1000U),
-                   (unsigned long)((s_pack_mv % 1000U) / 10U),
+        gfx_printf(g, 56, 22, "C:%lu %u.%02uV/c",
+                   (unsigned long)s_cycles,
                    (unsigned)(cmv / 1000U),
                    (unsigned)((cmv % 1000U) / 10U));
-        gfx_printf(g, 2, 33, "STOR(3.80):%c%ld.%02ldV",
+
+        /* Storage helper (3.80V/cell target + action) */
+        gfx_printf(g, 2, 33, "3.80:%c%ld.%02ldV %s",
                    (delta >= 0) ? '+' : '-',
                    (long)(abs_d / 1000),
-                   (long)((abs_d % 1000) / 10));
-        gfx_progress_bar(g, 2, 44, 92, 8, soc);
+                   (long)((abs_d % 1000) / 10),
+                   (cells > 0U) ? lipo_storage_action(delta) : "---");
+
+        gfx_progress_bar_ticks(g, 2, 44, 92, 8, soc, 4);
         gfx_printf(g, 98, 45, "%3d%%", soc);
-        gfx_draw_str(g, 2, 55, "UP/DN:CYC ENT:SCOPE");
+        gfx_draw_context_strip(g, "U/D:CYC", "ENT:SCOPE");
     }
 }
 
@@ -2841,23 +3374,23 @@ void app_sniffer_render(gfx_t *g, uint32_t now_ms) {
             gfx_draw_str(g, 2, 28, "LISTENING ON UART...");
             gfx_draw_str(g, 2, 40, "115200 / 420000 bps");
         }
-        gfx_draw_str(g, 2, 55, "UP/DN:I2C  ENT:PROBE");
+        gfx_draw_context_strip(g, "U/D:I2C", "ENT:PROBE");
         return;
     }
 
-    gfx_printf(g, 2, 12, "I2C SCAN (%d FOUND)", s_dev_count);
+    gfx_printf(g, 2, 11, "I2C SCAN (%d FOUND)", s_dev_count);
     if (s_dev_count == 0) {
-        gfx_draw_str(g, 2, 28, "No I2C devices found");
+        gfx_draw_badge(g, 18, 26, "BUS EMPTY", true);
     } else {
         for (i = 0; i < 3; i++) {
             int idx = s_scroll + i;
             if (idx >= s_dev_count) break;
-            gfx_printf(g, 2, 23 + i * 10, "0x%02X %s",
+            gfx_printf(g, 2, 22 + i * 10, "0x%02X %s",
                        (unsigned)s_devs[idx],
                        sniffer_identify_i2c(s_devs[idx]));
         }
     }
-    gfx_draw_str(g, 2, 55, "UP/DN:UART ENT:SCAN");
+    gfx_draw_context_strip(g, "U/D:UART", "ENT:SCAN");
 }
 
 
@@ -2877,9 +3410,10 @@ static const uint32_t kAutoDimMs[4] = { 0U, 30000U, 60000U, 120000U };
 static const char *kAutoDimLabels[4] = { "OFF", "30s", "60s", "120s" };
 
 static hal_settings_t s_cfg;
-static int s_cursor;
-static int s_scroll;
+static int s_set_cursor;
+static int s_set_scroll;
 static bool s_editing_contrast;
+static bool s_set_hold_latched;
 
 static void settings_apply_hal(void) {
     hal_display_set_contrast(s_cfg.contrast);
@@ -2919,9 +3453,10 @@ void app_settings_init(void) {
     hal_settings_t loaded;
     uint32_t ver = 0U;
     uint32_t val = 0U;
-    s_cursor = 0;
-    s_scroll = 0;
+    s_set_cursor = 0;
+    s_set_scroll = 0;
     s_editing_contrast = false;
+    s_set_hold_latched = false;
 
     if (hal_prefs_load_u32("cfg_v", &ver) && ver == SETTINGS_PREFS_VERSION) {
         s_cfg.contrast = hal_prefs_load_u32("cfg_ctr", &val)
@@ -2947,9 +3482,10 @@ void app_settings_init(void) {
 }
 
 void app_settings_enter(void) {
-    s_cursor = 0;
-    s_scroll = 0;
+    s_set_cursor = 0;
+    s_set_scroll = 0;
     s_editing_contrast = false;
+    s_set_hold_latched = false;
 }
 
 uint8_t app_settings_get_contrast(void) {
@@ -2974,8 +3510,13 @@ uint32_t app_settings_get_dim_ms(void) {
 
 void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                        hal_btn_event_t enter, hal_btn_event_t back) {
+    uint32_t ent_held = hal_btn_held_ms(HAL_BTN_ENTER);
     (void)now_ms;
     (void)back;
+
+    if (!hal_btn_is_down(HAL_BTN_ENTER)) {
+        s_set_hold_latched = false;
+    }
 
     if (s_editing_contrast) {
         if (up == HAL_EVT_PRESS) {
@@ -2997,14 +3538,20 @@ void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down
         return;
     }
 
+    if (s_set_cursor == SET_ITEM_RESET && ent_held >= 1200U && !s_set_hold_latched) {
+        s_set_hold_latched = true;
+        on_reset_confirm(true);
+        return;
+    }
+
     if (up == HAL_EVT_PRESS) {
-        s_cursor = (s_cursor + SET_ITEM_COUNT - 1) % SET_ITEM_COUNT;
+        s_set_cursor = (s_set_cursor + SET_ITEM_COUNT - 1) % SET_ITEM_COUNT;
         hal_buzzer_tone(1800, 12);
     } else if (down == HAL_EVT_PRESS) {
-        s_cursor = (s_cursor + 1) % SET_ITEM_COUNT;
+        s_set_cursor = (s_set_cursor + 1) % SET_ITEM_COUNT;
         hal_buzzer_tone(1600, 12);
     } else if (enter == HAL_EVT_PRESS) {
-        switch (s_cursor) {
+        switch (s_set_cursor) {
         case SET_ITEM_CONTRAST:
             s_editing_contrast = true;
             break;
@@ -3046,14 +3593,14 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
     const int visible = 4;
     (void)now_ms;
 
-    if (s_cursor < s_scroll) {
-        s_scroll = s_cursor;
-    } else if (s_cursor >= s_scroll + visible) {
-        s_scroll = s_cursor - visible + 1;
+    if (s_set_cursor < s_set_scroll) {
+        s_set_scroll = s_set_cursor;
+    } else if (s_set_cursor >= s_set_scroll + visible) {
+        s_set_scroll = s_set_cursor - visible + 1;
     }
 
     for (i = 0; i < visible; i++) {
-        int idx = s_scroll + i;
+        int idx = s_set_scroll + i;
         int y = 12 + i * 11;
         char line[24];
         if (idx >= SET_ITEM_COUNT) break;
@@ -3061,7 +3608,7 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
         switch (idx) {
         case SET_ITEM_CONTRAST:
             if (s_editing_contrast) {
-                gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+                gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
                 gfx_printf_inv(g, 4, y, "Contrast:[%3u]    ", (unsigned)s_cfg.contrast);
                 continue;
             }
@@ -3084,8 +3631,8 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
             break;
         }
 
-        if (idx == s_cursor) {
-            gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+        if (idx == s_set_cursor) {
+            gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
             gfx_printf_inv(g, 4, y, ">%-18s", line);
         } else {
             gfx_printf(g, 4, y, " %-18s", line);
@@ -3093,17 +3640,18 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
     }
 
     /* Right scrollbar */
-    gfx_rect(g, 124, 11, 3, 44, true);
+    gfx_round_rect(g, 123, 11, 4, 43, true);
     {
-        int thumb_y = 12 + (s_cursor * 34) / (SET_ITEM_COUNT - 1);
-        gfx_fill_rect(g, 125, thumb_y, 1, 8, true);
+        int thumb_y = 12 + (s_set_cursor * 33) / (SET_ITEM_COUNT - 1);
+        gfx_fill_rect(g, 124, thumb_y, 2, 8, true);
     }
 
-    gfx_hline(g, 0, 56, HAL_DISPLAY_W, true);
     if (s_editing_contrast) {
-        gfx_draw_str(g, 2, 57, "UP/DN:ADJ  ENT:SAVE");
+        gfx_draw_context_strip(g, "U/D:ADJ", "ENT:SAVE");
+    } else if (s_set_cursor == SET_ITEM_RESET) {
+        gfx_draw_context_strip(g, "ENT:ASK", "HLD:RESET");
     } else {
-        gfx_draw_str(g, 2, 57, "ENT:TOGGLE  BK:MENU");
+        gfx_draw_context_strip(g, "ENT:TOGGLE", "BK:MENU");
     }
 }
 
@@ -3236,7 +3784,7 @@ static void render_boot_splash(gfx_t *g, uint32_t now_ms) {
 
     /* Top commercial banner */
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 11, true);
-    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.3");
+    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.4");
 
     /* Stylized quad emblem on left */
     {
@@ -3268,14 +3816,24 @@ static void render_status_bar(gfx_t *g) {
     uint32_t mv = hal_adc_read_mv();
     uint8_t cells = lipo_detect_cells(mv);
     const char *tag = (s_active_app == APP_ID_MENU) ? "MENU" : kAppTags[s_active_app];
+    hal_uart_sniff_t uart;
+    const char *bus_tag;
+
+    memset(&uart, 0, sizeof(uart));
+    hal_uart_sniff_poll(&uart);
+    bus_tag = uart.detected ? "RF" : "--";
 
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 9, true);
-    gfx_printf_inv(g, 2, 1, "DUKE:%-4s", tag);
+    gfx_printf_inv(g, 2, 1, "%-4s", tag);
+    gfx_vline(g, 28, 1, 7, false);
+    gfx_printf_inv(g, 31, 1, "%s", bus_tag);
     if (app_settings_is_muted()) {
-        gfx_draw_str_inv(g, 58, 1, "M");
+        gfx_draw_str_inv(g, 47, 1, "M");
     }
-    if (cells > 0U) {
-        gfx_printf_inv(g, 68, 1, "%2lu.%01luV %uS",
+    if (hal_continuity_read_ohm() < 50U) {
+        gfx_draw_str_inv(g, 56, 1, "SHORT!");
+    } else if (cells > 0U) {
+        gfx_printf_inv(g, 64, 1, "%2lu.%01luV %uS",
                        (unsigned long)(mv / 1000U),
                        (unsigned long)((mv % 1000U) / 100U),
                        (unsigned)cells);
@@ -3295,25 +3853,24 @@ static void render_main_menu(gfx_t *g) {
 
     for (i = 0; i < visible; i++) {
         int idx = s_menu_scroll + i;
-        int y = 13 + i * 11;
+        int y = 12 + i * 11;
         if (idx >= APP_ID_COUNT) break;
         if (idx == s_menu_sel) {
-            gfx_fill_rect(g, 2, y - 1, 118, 9, true);
-            gfx_printf_inv(g, 4, y, "> %-16s", kAppNames[idx]);
+            gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
+            gfx_printf_inv(g, 5, y, "> %-16s", kAppNames[idx]);
         } else {
-            gfx_printf(g, 4, y, "  %-16s", kAppNames[idx]);
+            gfx_printf(g, 5, y, "  %-16s", kAppNames[idx]);
         }
     }
 
     /* Right scrollbar */
-    gfx_rect(g, 123, 12, 4, 44, true);
+    gfx_round_rect(g, 123, 11, 4, 43, true);
     {
-        int thumb_y = 13 + (s_menu_sel * 34) / (APP_ID_COUNT - 1);
+        int thumb_y = 12 + (s_menu_sel * 33) / (APP_ID_COUNT - 1);
         gfx_fill_rect(g, 124, thumb_y, 2, 8, true);
     }
 
-    gfx_hline(g, 0, 56, HAL_DISPLAY_W, true);
-    gfx_draw_str(g, 2, 57, "UP/DN:SEL  ENT:OPEN");
+    gfx_draw_context_strip(g, "U/D:SEL", "ENT:OPEN");
 }
 
 static void update_auto_dim(uint32_t now_ms, bool any_input) {
@@ -3490,6 +4047,8 @@ static uint8_t s_fc_vtx_pwr;
 static uint32_t s_vbat_mv;
 static bool s_shorted;
 static bool s_rssi_fade;
+static bool s_sag_mode;
+static bool s_i2c_fault;
 static uint32_t s_cycles;
 static uint16_t s_pwm_us;
 static bool s_pwm_en;
@@ -3497,6 +4056,8 @@ static uint32_t s_last_crsf_ms;
 static uint32_t s_uart_bytes;
 static uint32_t s_tick_now;
 static uint32_t s_eeprom_writes;
+static mock_scenario_t s_scenario;
+
 #define MOCK_PREFS_CAP 16
 
 typedef struct {
@@ -3531,6 +4092,8 @@ void mock_drone_reset(void) {
     s_vbat_mv = 15400U; /* 4S @ 3.85V/cell */
     s_shorted = false;
     s_rssi_fade = false;
+    s_sag_mode = false;
+    s_i2c_fault = false;
     s_cycles = 14U;
     s_pwm_us = 1000U;
     s_pwm_en = false;
@@ -3543,6 +4106,7 @@ void mock_drone_reset(void) {
     memset(s_prefs, 0, sizeof(s_prefs));
     s_crsf_enabled = true;
     s_msp_enabled = true;
+    s_scenario = MOCK_SCEN_NOMINAL;
 }
 
 static void fc_handle_msp(const msp_frame_t *req) {
@@ -3551,10 +4115,10 @@ static void fc_handle_msp(const msp_frame_t *req) {
     size_t n = 0;
 
     if (req->cmd == MSP_CMD_ATTITUDE) {
-        double t = (double)s_tick_now * 0.002;
-        int16_t roll  = (int16_t)(sin(t) * 240.0);       /* +/- 24.0 deg */
-        int16_t pitch = (int16_t)(cos(t * 0.7) * 140.0); /* +/- 14.0 deg */
-        int16_t yaw   = (int16_t)((s_tick_now / 30U) % 360U);
+        double t = (double)s_tick_now * 0.0018;
+        int16_t roll  = (int16_t)(sin(t) * 260.0 + sin(t * 2.3) * 45.0);       /* smooth banked freestyle */
+        int16_t pitch = (int16_t)(cos(t * 0.7) * 145.0 + sin(t * 1.6) * 35.0); /* dynamic pitch sweep */
+        int16_t yaw   = (int16_t)((s_tick_now / 28U) % 360U);
         pay[0] = (uint8_t)(roll & 0xFF);
         pay[1] = (uint8_t)((roll >> 8) & 0xFF);
         pay[2] = (uint8_t)(pitch & 0xFF);
@@ -3594,13 +4158,13 @@ static void fc_handle_msp(const msp_frame_t *req) {
 static void emit_mock_crsf(uint32_t now_ms) {
     uint16_t ch[16];
     uint8_t frame[32];
-    double t = (double)now_ms * 0.003;
+    double t = (double)now_ms * 0.0026;
     int i;
 
-    ch[0] = (uint16_t)(1500.0 + sin(t) * 450.0);        /* Roll */
-    ch[1] = (uint16_t)(1500.0 + cos(t * 0.8) * 420.0);  /* Pitch */
-    ch[2] = (uint16_t)(1450.0 + sin(t * 0.5) * 400.0);  /* Throttle */
-    ch[3] = (uint16_t)(1500.0 + sin(t * 1.3) * 350.0);  /* Yaw */
+    ch[0] = (uint16_t)(1500.0 + sin(t) * 440.0 + cos(t * 2.1) * 40.0);        /* Roll */
+    ch[1] = (uint16_t)(1500.0 + cos(t * 0.85) * 410.0 + sin(t * 1.9) * 35.0); /* Pitch */
+    ch[2] = (uint16_t)(1460.0 + sin(t * 0.55) * 390.0);                       /* Throttle */
+    ch[3] = (uint16_t)(1500.0 + sin(t * 1.25) * 360.0);                       /* Yaw */
     ch[4] = 2000U; /* AUX1 ARM */
     ch[5] = 1500U; /* AUX2 ANGLE */
     ch[6] = 1000U; /* AUX3 BEEPER */
@@ -3677,10 +4241,11 @@ uint32_t mock_drone_get_vbat_mv(void) {
     if (s_vbat_mv < 2500U) {
         return s_vbat_mv;
     }
-    /* Subtle realistic +/-35mV load ripple for live waveform rendering */
+    /* Realistic load ripple; heavy punchout sag when s_sag_mode is active */
     {
         double t = (double)s_tick_now * 0.004;
-        int32_t ripple = (int32_t)(sin(t) * 35.0 + cos(t * 2.3) * 15.0);
+        double amp = s_sag_mode ? 185.0 : 35.0;
+        int32_t ripple = (int32_t)(sin(t) * amp + cos(t * 2.3) * (amp * 0.35));
         int32_t v = (int32_t)s_vbat_mv + ripple;
         return (v > 0) ? (uint32_t)v : 0U;
     }
@@ -3691,12 +4256,16 @@ uint16_t mock_drone_get_continuity_ohm(void) {
 }
 
 bool mock_drone_i2c_probe(uint8_t addr) {
+    if (s_i2c_fault) {
+        return false;
+    }
     switch (addr) {
-    case 0x0D: /* QMC5883L */
-    case 0x3C: /* SSD1306 */
-    case 0x68: /* MPU6050 */
-    case 0x69: /* BMI270 */
-    case 0x76: /* BMP280 */
+    case 0x0D: /* QMC5883L Mag */
+    case 0x29: /* VL53L1X ToF */
+    case 0x3C: /* SSD1306 OLED */
+    case 0x68: /* MPU6050 IMU */
+    case 0x6A: /* ICM42688 IMU */
+    case 0x76: /* BMP280 Baro */
         return true;
     default:
         return false;
@@ -3707,8 +4276,8 @@ void mock_drone_uart_sniff(hal_uart_sniff_t *out) {
     if (!out) return;
     out->baud = 420000U;
     out->bytes_seen = s_uart_bytes;
-    out->detected = true;
-    strncpy(out->proto, "ELRS CRSF", sizeof(out->proto) - 1U);
+    out->detected = (s_crsf_enabled || s_msp_enabled);
+    strncpy(out->proto, out->detected ? "ELRS CRSF" : "SILENT", sizeof(out->proto) - 1U);
     out->proto[sizeof(out->proto) - 1U] = '\0';
 }
 
@@ -3723,6 +4292,7 @@ void mock_drone_set_cycles(uint32_t cycles) {
 void mock_drone_set_cells(uint8_t cells) {
     if (cells >= 1U && cells <= 6U) {
         s_vbat_mv = (uint32_t)cells * 3850U;
+        s_sag_mode = false;
     }
 }
 
@@ -3732,14 +4302,117 @@ void mock_drone_set_vbat_mv(uint32_t mv) {
 
 void mock_drone_toggle_short(void) {
     s_shorted = !s_shorted;
+    s_scenario = s_shorted ? MOCK_SCEN_SHORT : MOCK_SCEN_NOMINAL;
 }
 
 void mock_drone_set_short(bool shorted) {
     s_shorted = shorted;
+    if (shorted) s_scenario = MOCK_SCEN_SHORT;
 }
 
 void mock_drone_toggle_rssi_fade(void) {
     s_rssi_fade = !s_rssi_fade;
+    s_scenario = s_rssi_fade ? MOCK_SCEN_RSSI_FADE : MOCK_SCEN_NOMINAL;
+}
+
+void mock_drone_set_sag_mode(bool sag_on) {
+    s_sag_mode = sag_on;
+    if (sag_on) {
+        s_vbat_mv = 13600U; /* 4S sagging @ 3.40V/cell */
+        s_scenario = MOCK_SCEN_LOW_SAG;
+    } else {
+        s_vbat_mv = 15400U;
+        if (s_scenario == MOCK_SCEN_LOW_SAG) s_scenario = MOCK_SCEN_NOMINAL;
+    }
+}
+
+void mock_drone_toggle_sag_mode(void) {
+    mock_drone_set_sag_mode(!s_sag_mode);
+}
+
+void mock_drone_set_i2c_fault(bool fault_on) {
+    s_i2c_fault = fault_on;
+    if (fault_on) {
+        s_scenario = MOCK_SCEN_I2C_FAULT;
+    } else if (s_scenario == MOCK_SCEN_I2C_FAULT) {
+        s_scenario = MOCK_SCEN_NOMINAL;
+    }
+}
+
+void mock_drone_toggle_i2c_fault(void) {
+    mock_drone_set_i2c_fault(!s_i2c_fault);
+}
+
+void mock_drone_set_crsf_enabled(bool enabled) {
+    s_crsf_enabled = enabled;
+    if (!enabled) {
+        memset(&s_crsf_rx, 0, sizeof(s_crsf_rx));
+    }
+}
+
+void mock_drone_set_msp_enabled(bool enabled) {
+    s_msp_enabled = enabled;
+    if (!enabled) {
+        memset(&s_msp_rx, 0, sizeof(s_msp_rx));
+        s_scenario = MOCK_SCEN_FC_SILENT;
+    } else if (s_scenario == MOCK_SCEN_FC_SILENT) {
+        s_scenario = MOCK_SCEN_NOMINAL;
+    }
+}
+
+void mock_drone_toggle_msp_enabled(void) {
+    mock_drone_set_msp_enabled(!s_msp_enabled);
+}
+
+void mock_drone_set_scenario(mock_scenario_t scen) {
+    s_shorted = false;
+    s_rssi_fade = false;
+    s_sag_mode = false;
+    s_i2c_fault = false;
+    s_crsf_enabled = true;
+    s_msp_enabled = true;
+    s_vbat_mv = 15400U;
+    s_scenario = scen;
+
+    switch (scen) {
+    case MOCK_SCEN_LOW_SAG:
+        s_sag_mode = true;
+        s_vbat_mv = 13600U;
+        break;
+    case MOCK_SCEN_RSSI_FADE:
+        s_rssi_fade = true;
+        break;
+    case MOCK_SCEN_SHORT:
+        s_shorted = true;
+        break;
+    case MOCK_SCEN_I2C_FAULT:
+        s_i2c_fault = true;
+        break;
+    case MOCK_SCEN_FC_SILENT:
+        s_msp_enabled = false;
+        memset(&s_msp_rx, 0, sizeof(s_msp_rx));
+        break;
+    case MOCK_SCEN_NOMINAL:
+    default:
+        s_scenario = MOCK_SCEN_NOMINAL;
+        break;
+    }
+}
+
+mock_scenario_t mock_drone_get_scenario(void) {
+    return s_scenario;
+}
+
+const char *mock_drone_get_scenario_name(void) {
+    switch (s_scenario) {
+    case MOCK_SCEN_LOW_SAG:   return "LOW-SAG";
+    case MOCK_SCEN_RSSI_FADE: return "RF-FADE";
+    case MOCK_SCEN_SHORT:     return "SHORT!";
+    case MOCK_SCEN_I2C_FAULT: return "I2C-FLT";
+    case MOCK_SCEN_FC_SILENT: return "FC-SIL";
+    case MOCK_SCEN_NOMINAL:
+    default:                  return "NOMINAL";
+    }
 }
 
 uint16_t mock_drone_get_pwm_us(void) {
@@ -3799,20 +4472,6 @@ bool mock_drone_prefs_save_u32(const char *key, uint32_t val) {
     return true;
 }
 
-void mock_drone_set_crsf_enabled(bool enabled) {
-    s_crsf_enabled = enabled;
-    if (!enabled) {
-        memset(&s_crsf_rx, 0, sizeof(s_crsf_rx));
-    }
-}
-
-void mock_drone_set_msp_enabled(bool enabled) {
-    s_msp_enabled = enabled;
-    if (!enabled) {
-        memset(&s_msp_rx, 0, sizeof(s_msp_rx));
-    }
-}
-
 
 /* ==================== WOKWI ARDUINO HAL + MAIN ==================== */
 static Adafruit_SSD1306 g_oled(OLED_WIDTH, OLED_HEIGHT, &Wire, -1);
@@ -3823,6 +4482,7 @@ static bool     g_btn_raw[HAL_BTN_COUNT];
 static bool     g_btn_state[HAL_BTN_COUNT];
 static uint32_t g_btn_debounce_ms[HAL_BTN_COUNT];
 static uint32_t g_btn_press_start[HAL_BTN_COUNT];
+static uint32_t g_btn_last_repeat[HAL_BTN_COUNT];
 static bool     g_btn_hold_fired[HAL_BTN_COUNT];
 static hal_btn_event_t g_btn_evt[HAL_BTN_COUNT];
 static bool     g_buzzer_muted = false;
@@ -3965,12 +4625,22 @@ static void poll_gpio_buttons(uint32_t now) {
         g_btn_state[i] = pressed;
         if (pressed) {
           g_btn_press_start[i] = now;
+          g_btn_last_repeat[i] = now;
           g_btn_hold_fired[i] = false;
           g_btn_evt[i] = HAL_EVT_PRESS;
         }
-      } else if (pressed && !g_btn_hold_fired[i] && (now - g_btn_press_start[i]) >= 600U) {
-        g_btn_hold_fired[i] = true;
-        g_btn_evt[i] = HAL_EVT_HOLD;
+      } else if (pressed) {
+        uint32_t held = now - g_btn_press_start[i];
+        if ((i == HAL_BTN_UP || i == HAL_BTN_DOWN) && held >= 400U) {
+          uint32_t interval = (held >= 1000U) ? 60U : 120U;
+          if ((now - g_btn_last_repeat[i]) >= interval) {
+            g_btn_last_repeat[i] = now;
+            g_btn_evt[i] = HAL_EVT_PRESS;
+          }
+        } else if (!g_btn_hold_fired[i] && held >= 600U) {
+          g_btn_hold_fired[i] = true;
+          g_btn_evt[i] = HAL_EVT_HOLD;
+        }
       }
     }
   }

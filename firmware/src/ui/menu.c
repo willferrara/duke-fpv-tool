@@ -133,7 +133,7 @@ static void render_boot_splash(gfx_t *g, uint32_t now_ms) {
 
     /* Top commercial banner */
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 11, true);
-    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.3");
+    gfx_draw_str_inv(g, 14, 2, "DUKE FPV OS v0.4");
 
     /* Stylized quad emblem on left */
     {
@@ -165,14 +165,24 @@ static void render_status_bar(gfx_t *g) {
     uint32_t mv = hal_adc_read_mv();
     uint8_t cells = lipo_detect_cells(mv);
     const char *tag = (s_active_app == APP_ID_MENU) ? "MENU" : kAppTags[s_active_app];
+    hal_uart_sniff_t uart;
+    const char *bus_tag;
+
+    memset(&uart, 0, sizeof(uart));
+    hal_uart_sniff_poll(&uart);
+    bus_tag = uart.detected ? "RF" : "--";
 
     gfx_fill_rect(g, 0, 0, HAL_DISPLAY_W, 9, true);
-    gfx_printf_inv(g, 2, 1, "DUKE:%-4s", tag);
+    gfx_printf_inv(g, 2, 1, "%-4s", tag);
+    gfx_vline(g, 28, 1, 7, false);
+    gfx_printf_inv(g, 31, 1, "%s", bus_tag);
     if (app_settings_is_muted()) {
-        gfx_draw_str_inv(g, 58, 1, "M");
+        gfx_draw_str_inv(g, 47, 1, "M");
     }
-    if (cells > 0U) {
-        gfx_printf_inv(g, 68, 1, "%2lu.%01luV %uS",
+    if (hal_continuity_read_ohm() < 50U) {
+        gfx_draw_str_inv(g, 56, 1, "SHORT!");
+    } else if (cells > 0U) {
+        gfx_printf_inv(g, 64, 1, "%2lu.%01luV %uS",
                        (unsigned long)(mv / 1000U),
                        (unsigned long)((mv % 1000U) / 100U),
                        (unsigned)cells);
@@ -192,25 +202,24 @@ static void render_main_menu(gfx_t *g) {
 
     for (i = 0; i < visible; i++) {
         int idx = s_menu_scroll + i;
-        int y = 13 + i * 11;
+        int y = 12 + i * 11;
         if (idx >= APP_ID_COUNT) break;
         if (idx == s_menu_sel) {
-            gfx_fill_rect(g, 2, y - 1, 118, 9, true);
-            gfx_printf_inv(g, 4, y, "> %-16s", kAppNames[idx]);
+            gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
+            gfx_printf_inv(g, 5, y, "> %-16s", kAppNames[idx]);
         } else {
-            gfx_printf(g, 4, y, "  %-16s", kAppNames[idx]);
+            gfx_printf(g, 5, y, "  %-16s", kAppNames[idx]);
         }
     }
 
     /* Right scrollbar */
-    gfx_rect(g, 123, 12, 4, 44, true);
+    gfx_round_rect(g, 123, 11, 4, 43, true);
     {
-        int thumb_y = 13 + (s_menu_sel * 34) / (APP_ID_COUNT - 1);
+        int thumb_y = 12 + (s_menu_sel * 33) / (APP_ID_COUNT - 1);
         gfx_fill_rect(g, 124, thumb_y, 2, 8, true);
     }
 
-    gfx_hline(g, 0, 56, HAL_DISPLAY_W, true);
-    gfx_draw_str(g, 2, 57, "UP/DN:SEL  ENT:OPEN");
+    gfx_draw_context_strip(g, "U/D:SEL", "ENT:OPEN");
 }
 
 static void update_auto_dim(uint32_t now_ms, bool any_input) {

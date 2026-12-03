@@ -34,6 +34,11 @@ size_t msp_encode_v1(uint8_t *out, size_t out_cap, uint8_t dir, uint8_t cmd,
 void msp_parser_init(msp_parser_t *p);
 bool msp_parse_byte(msp_parser_t *p, uint8_t b, msp_frame_t *out);
 
+/* Preset & PID inspection helpers (v0.4) */
+bool app_msp_apply_preset(size_t preset_idx);
+uint8_t app_msp_get_preset_idx(void);
+void app_msp_get_pid(uint8_t out_pid[9]);
+
 /* App lifecycle */
 void app_msp_init(void);
 void app_msp_enter(void);

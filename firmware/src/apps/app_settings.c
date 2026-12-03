@@ -15,9 +15,10 @@ static const uint32_t kAutoDimMs[4] = { 0U, 30000U, 60000U, 120000U };
 static const char *kAutoDimLabels[4] = { "OFF", "30s", "60s", "120s" };
 
 static hal_settings_t s_cfg;
-static int s_cursor;
-static int s_scroll;
+static int s_set_cursor;
+static int s_set_scroll;
 static bool s_editing_contrast;
+static bool s_set_hold_latched;
 
 static void settings_apply_hal(void) {
     hal_display_set_contrast(s_cfg.contrast);
@@ -57,9 +58,10 @@ void app_settings_init(void) {
     hal_settings_t loaded;
     uint32_t ver = 0U;
     uint32_t val = 0U;
-    s_cursor = 0;
-    s_scroll = 0;
+    s_set_cursor = 0;
+    s_set_scroll = 0;
     s_editing_contrast = false;
+    s_set_hold_latched = false;
 
     if (hal_prefs_load_u32("cfg_v", &ver) && ver == SETTINGS_PREFS_VERSION) {
         s_cfg.contrast = hal_prefs_load_u32("cfg_ctr", &val)
@@ -85,9 +87,10 @@ void app_settings_init(void) {
 }
 
 void app_settings_enter(void) {
-    s_cursor = 0;
-    s_scroll = 0;
+    s_set_cursor = 0;
+    s_set_scroll = 0;
     s_editing_contrast = false;
+    s_set_hold_latched = false;
 }
 
 uint8_t app_settings_get_contrast(void) {
@@ -112,8 +115,13 @@ uint32_t app_settings_get_dim_ms(void) {
 
 void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down,
                        hal_btn_event_t enter, hal_btn_event_t back) {
+    uint32_t ent_held = hal_btn_held_ms(HAL_BTN_ENTER);
     (void)now_ms;
     (void)back;
+
+    if (!hal_btn_is_down(HAL_BTN_ENTER)) {
+        s_set_hold_latched = false;
+    }
 
     if (s_editing_contrast) {
         if (up == HAL_EVT_PRESS) {
@@ -135,14 +143,20 @@ void app_settings_tick(uint32_t now_ms, hal_btn_event_t up, hal_btn_event_t down
         return;
     }
 
+    if (s_set_cursor == SET_ITEM_RESET && ent_held >= 1200U && !s_set_hold_latched) {
+        s_set_hold_latched = true;
+        on_reset_confirm(true);
+        return;
+    }
+
     if (up == HAL_EVT_PRESS) {
-        s_cursor = (s_cursor + SET_ITEM_COUNT - 1) % SET_ITEM_COUNT;
+        s_set_cursor = (s_set_cursor + SET_ITEM_COUNT - 1) % SET_ITEM_COUNT;
         hal_buzzer_tone(1800, 12);
     } else if (down == HAL_EVT_PRESS) {
-        s_cursor = (s_cursor + 1) % SET_ITEM_COUNT;
+        s_set_cursor = (s_set_cursor + 1) % SET_ITEM_COUNT;
         hal_buzzer_tone(1600, 12);
     } else if (enter == HAL_EVT_PRESS) {
-        switch (s_cursor) {
+        switch (s_set_cursor) {
         case SET_ITEM_CONTRAST:
             s_editing_contrast = true;
             break;
@@ -184,14 +198,14 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
     const int visible = 4;
     (void)now_ms;
 
-    if (s_cursor < s_scroll) {
-        s_scroll = s_cursor;
-    } else if (s_cursor >= s_scroll + visible) {
-        s_scroll = s_cursor - visible + 1;
+    if (s_set_cursor < s_set_scroll) {
+        s_set_scroll = s_set_cursor;
+    } else if (s_set_cursor >= s_set_scroll + visible) {
+        s_set_scroll = s_set_cursor - visible + 1;
     }
 
     for (i = 0; i < visible; i++) {
-        int idx = s_scroll + i;
+        int idx = s_set_scroll + i;
         int y = 12 + i * 11;
         char line[24];
         if (idx >= SET_ITEM_COUNT) break;
@@ -199,7 +213,7 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
         switch (idx) {
         case SET_ITEM_CONTRAST:
             if (s_editing_contrast) {
-                gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+                gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
                 gfx_printf_inv(g, 4, y, "Contrast:[%3u]    ", (unsigned)s_cfg.contrast);
                 continue;
             }
@@ -222,8 +236,8 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
             break;
         }
 
-        if (idx == s_cursor) {
-            gfx_fill_rect(g, 2, y - 1, 120, 9, true);
+        if (idx == s_set_cursor) {
+            gfx_fill_round_rect(g, 2, y - 1, 118, 9, true);
             gfx_printf_inv(g, 4, y, ">%-18s", line);
         } else {
             gfx_printf(g, 4, y, " %-18s", line);
@@ -231,16 +245,17 @@ void app_settings_render(gfx_t *g, uint32_t now_ms) {
     }
 
     /* Right scrollbar */
-    gfx_rect(g, 124, 11, 3, 44, true);
+    gfx_round_rect(g, 123, 11, 4, 43, true);
     {
-        int thumb_y = 12 + (s_cursor * 34) / (SET_ITEM_COUNT - 1);
-        gfx_fill_rect(g, 125, thumb_y, 1, 8, true);
+        int thumb_y = 12 + (s_set_cursor * 33) / (SET_ITEM_COUNT - 1);
+        gfx_fill_rect(g, 124, thumb_y, 2, 8, true);
     }
 
-    gfx_hline(g, 0, 56, HAL_DISPLAY_W, true);
     if (s_editing_contrast) {
-        gfx_draw_str(g, 2, 57, "UP/DN:ADJ  ENT:SAVE");
+        gfx_draw_context_strip(g, "U/D:ADJ", "ENT:SAVE");
+    } else if (s_set_cursor == SET_ITEM_RESET) {
+        gfx_draw_context_strip(g, "ENT:ASK", "HLD:RESET");
     } else {
-        gfx_draw_str(g, 2, 57, "ENT:TOGGLE  BK:MENU");
+        gfx_draw_context_strip(g, "ENT:TOGGLE", "BK:MENU");
     }
 }
